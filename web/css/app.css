@@ -235,174 +235,6 @@
 .wb-bar .wb-bar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .wb-bar.dragging { background: color-mix(in srgb, var(--acc) 8%, transparent); }
 
-/* ── 空状态：横向投放条 + 三张信息卡（仪表盘式）───────────────
-   为什么不再是「一个撑满全屏的虚线大框」：那样 511px 的框只装了约 150px
-   内容，实测首屏留白 78%（用户看到的正是这一屏）。现在改成信息型布局：
-   顶部一条投放条，下面三列真信息卡撑满剩余高度。 */
-.wb-empty {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex; flex-direction: column;
-  justify-content: center;
-  gap: 12px;
-  padding: 14px 16px;
-  overflow: auto;
-}
-
-/* 投放条：横向、**不撑满高度**；它本身才是拖放 / 点击落点 */
-.we-hero {
-  flex: 0 0 auto;
-  display: flex; align-items: center; gap: 16px;
-  padding: 16px 18px;
-  border: 1px dashed var(--line-2);
-  border-radius: var(--r-lg);
-  background: var(--bg-1);
-  box-shadow: inset 0 1px 0 var(--inset-hi);
-  cursor: pointer;
-  transition: border-color .16s, background .16s;
-}
-.we-hero:hover { border-color: var(--acc); background: var(--bg-2); }
-.we-hero.dragging { border-style: solid; border-color: var(--acc); background: var(--bg-2); }
-.we-hero .we-icon {
-  flex: 0 0 auto;
-  width: 42px; height: 42px;
-  display: grid; place-items: center;
-  border-radius: var(--r-md);
-  color: var(--acc);
-  background: color-mix(in srgb, var(--acc) 12%, transparent);
-}
-.we-hero .we-icon svg { width: 21px; height: 21px; }
-.we-hero-text { flex: 1 1 auto; min-width: 0; }
-.we-hero-text h3 { margin: 0 0 3px; font-size: 14px; font-weight: 650; }
-.we-hero-text p { margin: 0; font-size: 12px; color: var(--text-3); }
-
-/* 三列信息卡：给一个随视口变化的高度（≈47vh），行高才不会因为铺满整屏
-   而变得虚高；整个空状态块在剩余空间里垂直居中。 */
-.we-cards {
-  flex: 0 0 auto;
-  height: clamp(320px, 51vh, 520px);
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-}
-.we-card {
-  display: flex; flex-direction: column;
-  min-width: 0;
-  padding: 14px 16px;
-  border-radius: var(--r-lg);
-  background: var(--bg-1);
-  border: 1px solid var(--line);
-  box-shadow: inset 0 1px 0 var(--inset-hi);
-}
-.we-card > h4 {
-  margin: 0 0 12px;
-  display: flex; align-items: center; gap: 8px;
-  font-size: 10.5px; font-weight: 600; letter-spacing: .6px;
-  text-transform: uppercase; color: var(--text-3);
-}
-.we-card .soon {
-  padding: 1px 7px; border-radius: 999px;
-  font-size: 10px; font-weight: 600; letter-spacing: 0;
-  text-transform: none; color: var(--acc);
-  border: 1px solid color-mix(in srgb, var(--acc) 34%, transparent);
-  background: color-mix(in srgb, var(--acc) 12%, transparent);
-}
-
-/* 票种 / 发票库清单：每行等分卡片高度，文字纵向居中撑满整行 ——
-   这样信息卡是「实心」的，不会在卡片里留出一条条空缝（空缝正是留白来源）。 */
-.we-list {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex; flex-direction: column;
-  gap: 0;
-  margin: 0; padding: 0; list-style: none;
-}
-.we-list > li {
-  flex: 1 1 0; min-height: 0;
-  display: flex; align-items: stretch; gap: 9px; min-width: 0;
-}
-.we-list > li + li, .we-steps > li + li { border-top: 1px solid var(--line); }
-.we-list .kdot { flex: 0 0 auto; align-self: center; }
-
-/* 空状态「支持的票种」里的交通费小组：火车票 / 机票 / 客运服务缩进在小组标题下，
-   与筛选栏的两级结构保持一致（用户最在意的首屏）。 */
-.we-list > .we-gl-row { flex: 0 0 auto; padding: 3px 0 1px; }
-.we-list .we-gl {
-  font-size: 10px; font-weight: 600; letter-spacing: .4px;
-  color: var(--text-3);
-}
-.we-list > .we-sub { position: relative; padding-left: 16px; }
-.we-list > .we-sub::before {
-  content: ""; position: absolute; left: 5px; top: 0; bottom: 0;
-  width: 1px; background: var(--line-2);
-}
-
-.we-list.plain .we-kind { color: var(--acc); }
-.we-kind {
-  flex: 0 0 auto; align-self: stretch;
-  display: flex; align-items: center;
-  font-size: 12.5px; font-weight: 600; color: var(--text);
-}
-.we-desc {
-  flex: 1 1 auto; min-width: 0; align-self: stretch;
-  display: flex; align-items: center;
-  font-size: 11.5px; color: var(--text-3);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-
-/* 三步：竖排步骤，每步等分卡片高度 */
-.we-steps {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex; flex-direction: column;
-  gap: 0;
-  margin: 0; padding: 0; list-style: none;
-}
-.we-steps > li {
-  flex: 1 1 0; min-height: 0;
-  display: flex; align-items: center; gap: 10px; min-width: 0;
-}
-.we-step-n {
-  flex: 0 0 auto;
-  width: 22px; height: 22px; border-radius: 50%;
-  display: grid; place-items: center;
-  font-size: 11px; font-weight: 700; color: var(--acc);
-  background: color-mix(in srgb, var(--acc) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--acc) 30%, transparent);
-}
-.we-step-t {
-  flex: 0 0 auto; align-self: stretch;
-  display: flex; align-items: center;
-  font-size: 12.5px; font-weight: 600; color: var(--text);
-}
-.we-step-d {
-  flex: 1 1 auto; min-width: 0; align-self: stretch;
-  display: flex; align-items: center;
-  font-size: 11.5px; color: var(--text-3);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-
-.we-note { margin: 0 0 12px; font-size: 11.5px; line-height: 1.6; color: var(--text-3); }
-
-/* 底部小贴士带：给首屏补一条真信息，也让空状态块更“实” */
-.we-foot {
-  flex: 0 0 auto;
-  display: flex; align-items: center; gap: 10px;
-  padding: 12px 16px;
-  border-radius: var(--r-lg);
-  background: var(--bg-1);
-  border: 1px solid var(--line);
-  box-shadow: inset 0 1px 0 var(--inset-hi);
-}
-.we-foot-icon { flex: 0 0 auto; display: grid; place-items: center; color: var(--acc); }
-.we-foot-icon svg { width: 17px; height: 17px; }
-.we-foot-t { flex: 0 0 auto; font-size: 12.5px; font-weight: 600; color: var(--text); }
-.we-foot-d {
-  flex: 1 1 auto; min-width: 0;
-  font-size: 11.5px; color: var(--text-3);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-
 /* ── KPI 卡组（张数 / 合计 / 通过 / 待确认，随筛选联动）─────────
    为什么从「等分条」改成「独立卡」：等分条只有一个平面 + 1px 分隔线，
    四块数字同权、没有仪表感。样板把它做成**一张卡一项**：顶部 1px 彩色光条定
@@ -746,12 +578,8 @@ table.grid { width: 100%; border-collapse: separate; border-spacing: 0; font-siz
 .kdot[data-cat="food"]  { background: var(--k-food); }
 .kdot[data-cat="noninvoice"] { background: var(--k-noninvoice); }
 
-/* ── 废弃行：非电子发票匹配不上宿主发票 ──────────────────────
-   用户口径是「标注」不是「删除」，所以整行压暗但**保留可见**；
-   颜色一律取现成变量（--err / --text-3），不另发明色值。 */
-.grid tbody tr.discarded { opacity: .55; }
-.grid tbody tr.discarded:hover,
-.grid tbody tr.discarded.active { opacity: .85; }
+/* 非发票和待判定文件保留可读的文件名与预览入口。 */
+.grid tbody tr.discarded:not(.active):not(:hover) { opacity: .8; }
 .badge-dead {
   display: inline-block;
   margin-left: 6px;
@@ -759,8 +587,8 @@ table.grid { width: 100%; border-collapse: separate; border-spacing: 0; font-siz
   line-height: 15px;
   font-size: 10.5px;
   border-radius: var(--r-xs);
-  color: var(--err);
-  border: 1px solid var(--err);
+  color: var(--text-2);
+  border: 1px solid var(--line-2);
   background: transparent;
   vertical-align: 1px;
   white-space: nowrap;
@@ -1368,8 +1196,6 @@ tr.needs-review > td:first-child { box-shadow: inset 2px 0 0 var(--warn); }
 @media (max-width: 1180px) {
   .detail { flex-basis: 220px; }
   .col-seller { width: 150px; max-width: 150px; }
-  .we-cards { grid-template-columns: 1fr; height: auto; }
-  .we-card { min-height: 190px; }
   /* KPI 大数字降档：1180 宽时每张卡只剩约 180px 内容宽，而「￥157,188.12」
      在 --fs-kpi(30px)/800 下要约 190px —— 不降字号必然被省略号切成「￥157,1…」，
      金额被切等于这个 KPI 白放。**只降字号，不动 --kpis-h**，所以表格行数不变。 */
@@ -2285,8 +2111,6 @@ body.pv-open { overflow: hidden; }
   .wb-empty { flex: none; overflow: visible; justify-content: flex-start; padding: 12px; }
   .we-hero { flex-wrap: wrap; gap: 10px; padding: 14px; }
   .we-hero .dz-actions { width: 100%; display: flex; flex-wrap: wrap; gap: 8px; }
-  .we-cards { height: auto; grid-template-columns: minmax(0, 1fr); }
-  .we-card { min-height: 190px; }
   .wb-bar { height: auto; flex-wrap: wrap; padding: 8px 12px; }
   .wb-bar .wb-tip { width: 100%; }
   .wb-bar .wb-bar-actions { margin-left: 0; flex-wrap: wrap; }

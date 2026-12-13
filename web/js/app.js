@@ -31,7 +31,7 @@ const API = {
 /* 模块元数据。工作台是 v0.4 的默认主页；其余五个是 v0.3 旧模块，
    过渡期全部保留入口且功能照旧（批次 2 才会把流水线搬进工作台）。*/
 const MODULES = {
-  workbench: { title: '发票工作台', sub: '投一次，在同一张列表上做完核对 / 重命名 / 合并', enabled: true },
+  workbench: { title: '发票工作台', sub: '核对抬头、整理票据、生成行程单', enabled: true },
   merge:  { title: '发票合并',   sub: '把多张发票合并为一个 PDF',      enabled: true },
   train:  { title: '火车票',     sub: '解析车票并生成行程单',          enabled: true },
   hotel:  { title: '住宿票',     sub: '解析住宿发票并生成行程单',      enabled: true },
@@ -384,7 +384,7 @@ function render() {
   el.dropzone.classList.toggle('compact', has);
   if (has) el.dropzone.querySelector('.dz-title').textContent = '继续添加发票';
 
-  setBadge(el.badgeMerge, state.rows.length);
+  setBadge(el.badgeMerge, wbInvoices(state.rows).length);
 
   if (!has) { el.gridBody.innerHTML = ''; updateStats(); return; }
 
@@ -430,7 +430,7 @@ function render() {
 }
 
 function updateStats() {
-  const rows = state.rows;
+  const rows = wbInvoices(state.rows);
   el.statCount.textContent = rows.length;
   el.statAmount.textContent = fmtMoney(rows.reduce((s, r) => s + (Number(r.amount) || 0), 0));
   el.statPages.textContent = rows.length;
@@ -443,8 +443,9 @@ function updateStats() {
 }
 
 function updateActionInfo() {
-  const n = state.rows.length;
-  const total = state.rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const invoices = wbInvoices(state.rows);
+  const n = invoices.length;
+  const total = invoices.reduce((s, r) => s + (Number(r.amount) || 0), 0);
   el.actionInfo.innerHTML =
     `已选 <b>${n}</b> 张发票 · 金额合计 <span class="hl">${fmtMoney(total)}</span>`;
   el.runBtn.disabled = n === 0;
@@ -682,7 +683,8 @@ function bindEvents() {
 /* ── 执行合并 ─────────────────────────────────────────── */
 async function runMerge() {
   if (!state.rows.length) return;
-  const paths = state.rows.map((r) => r.path);
+  const paths = wbInvoices(state.rows).map((r) => r.path);
+  if (!paths.length) return;
   el.runBtn.disabled = true;
   showOverlay(`正在合并 ${paths.length} 张发票…`);
   try {
@@ -697,7 +699,7 @@ async function runMerge() {
     hideOverlay();
     showResult(false, '请求失败：' + e.message);
   } finally {
-    el.runBtn.disabled = state.rows.length === 0;
+    updateActionInfo();
   }
 }
 

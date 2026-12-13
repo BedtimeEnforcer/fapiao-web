@@ -16,7 +16,8 @@ from reportlab.graphics.shapes import Drawing, Line, Circle, String, PolyLine, R
 
 from .config import FONT_NAME
 from .merge import detect_special
-from .parse import (_unique_path, amount_upper, extract_pdf_texts, file_md5,
+from . import output_names
+from .parse import (_unique_path, amount_upper, extract_pdf_texts, file_md5, invoice_exclusion,
                     parse_date, collect_files, DedupRegistry,
                     _normalize_cjk, _flatten)
 from . import trainmap
@@ -199,6 +200,7 @@ def parse_train_tickets(folder_or_files, is_folder, deduplicate, progress_cb=Non
             continue
 
         raw_text, read_error = extract_pdf_texts(fp)
+        read_error = read_error or invoice_exclusion(raw_text, fp)
         if read_error:
             failed_files.append({"filename": filename, "reason": read_error})
             continue
@@ -265,13 +267,14 @@ def parse_train_tickets(folder_or_files, is_folder, deduplicate, progress_cb=Non
 
 def build_train_itinerary_pdf(invoices, total_amount, refund_amount,
                                change_amount, normal_amount, output_folder,
-                               map_palette=None, include_map=True):
+                               map_palette=None, include_map=True, output_name=None):
     """生成《火车票行程报销单》PDF。
 
     include_map=True 时，在数据可视化之后追加「行程流转地图」+ 年度数据卡；
     map_palette 由 ui 层从设计令牌读出后注入（core 不得 import ui）。
     """
-    out = _unique_path(os.path.join(output_folder, "火车票行程单.pdf"))
+    name = output_name or output_names.itinerary(invoices, "train")
+    out = _unique_path(os.path.join(output_folder, name + ".pdf"))
     doc = SimpleDocTemplate(out, pagesize=A4, topMargin=0.8 * cm, bottomMargin=1.2 * cm)
     elements, styles = [], getSampleStyleSheet()
     elements.append(Paragraph("火车票行程报销单",

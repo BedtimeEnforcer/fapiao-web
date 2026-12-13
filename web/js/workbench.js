@@ -5,6 +5,7 @@
 
 const wb = {
   rows: [],          // 当前扫描快照的全部行；行 id 始终与服务端快照一致
+  summary: '',       // 整批发票、材料和待判定文件分开计数
   sourcePaths: new Set(), // 历次导入的原始输入，含被归并的副本和附属材料
   /* 选中语义
      「已选」不再是「用户点过的那些」，而是 **当前筛选结果减去用户手动取消的行**：
@@ -63,30 +64,22 @@ const STAGE_NAME = { dedup: '查重', check: '核对', rename: '重命名', merg
     「没勾选行」控制，两者语义不同（正在跑 vs 没得跑）。 */
 let wbRunBusy = false;
 
-/** 废弃标记：非电子发票（行程单 / 报销单据 / 报销辅助材料）匹配不上任何发票时为真。
-    ⚠️ 与核对的 pass / review / fail 是**两套语义**，不可混用：
-    那三态描述「抬头税号对不对」，这个描述「这文件压根不是可报销的电子发票」。
-    行对象（`r.discarded`）与详情对象（`r.detail.discarded`）结构不同，两处都要判。 */
+// 材料和待判定文件可预览，不能参与发票勾选、计数和批处理。
 function isDiscarded(r) {
-  return !!(r && (r.discarded || (r.detail && r.detail.discarded)));
+  return !!(r && (r.discarded || r.detail?.discarded || r.kind === 'unknown' || r.kind === 'noninvoice'));
 }
 
-/** 废弃原因（后端 discard_reason）：'' | 'noninvoice'。
-    行对象与详情对象都可能带，取到哪个用哪个。
-    注：同票重复副本已由后端**整行移出列表**（副本不再进前端），
-    所以这里只剩「非电子发票材料且匹配不上同批发票」一种废弃。 */
-function deadReason(r) {
-  return (r && (r.discard_reason || (r.detail && r.detail.discard_reason))) || '';
+function wbInvoices(rows) {
+  return rows.filter((r) => !isDiscarded(r));
 }
 
-/** 废弃徽章文案：它不是发票（行程单/报销单据/报销辅助材料），且匹配不上同批任何发票。 */
-function deadLabel() {
-  return '废弃·非发票';
+function deadLabel(r) {
+  return r.kind === 'unknown' ? '待判定' : '非发票';
 }
 
-/** 徽章悬停说明：说清「为什么废弃」+「金额不进合计」。 */
-function deadTip() {
-  return '废弃原因：它不是发票（行程单/报销单据/报销辅助材料），且匹配不上同批里的任何发票；金额不进合计';
+function deadTip(r) {
+  const reason = r.kind === 'unknown' ? r.parse_error || '无法确认是发票' : r.type || '非发票材料';
+  return reason + '。保留文件供核对，不计入发票金额和张数，不参与合并。';
 }
 
 /** 路径 → 文件名（详情里只显示文件名，不暴露目录）。 */
@@ -100,7 +93,7 @@ function wbCat(r) {
   /* 非电子发票单独成一类，**且必须排在关键词匹配之前**：
      它压根不是发票，往下走「机票 / 打车」那套关键词只会把它染成错的票种。
      挂上的那些已经并进宿主发票、不独立成行，所以能进这里的都是挂不上的（discarded）。 */
-  if (r.kind === 'noninvoice') return 'noninvoice';
+  if (r.kind === 'noninvoice' || r.kind === 'unknown') return r.kind;
   if (r.kind === 'train') return 'train';
   if (r.kind === 'air') return 'air';
   if (r.kind === 'hotel') return 'hotel';
@@ -142,12 +135,12 @@ function wbCat(r) {
    保留 taxi / bus 两个**别名键**只为老数据兜底显示（`wbCat` 已经不会返回它们）。 */
 const CAT_NAME = { train: '火车票', air: '机票', pax: '客运服务',
                    taxi: '打车票', bus: '客车票',
-                   hotel: '住宿票', food: '餐饮票', other: '其他', noninvoice: '非电子发票' };
+                   hotel: '住宿票', food: '餐饮票', other: '其他', noninvoice: '非发票', unknown: '待判定' };
 
 /* chip 的**展示顺序**（用户第 1 条 + 第 ⑩ 条）：交通费三个成员排最前
    （火车票 → 机票 → 客运服务），后面依次住宿 / 餐饮 / 其他 / 非电子发票。
    `CAT_ORDER` 决定顺序，`TRAVEL_CATS` 决定哪几个要被包进「交通费」分组标签里。 */
-const CAT_ORDER = ['train', 'air', 'pax', 'hotel', 'food', 'other', 'noninvoice'];
+const CAT_ORDER = ['train', 'air', 'pax', 'hotel', 'food', 'other', 'noninvoice', 'unknown'];
 
 /* 交通费分组（用户第 1 条：跟出行有关的票都归进来）。
    组内成员**保留各自独立分类**，只在筛选栏里视觉上归到「交通费」标签下
@@ -159,7 +152,7 @@ const TRAVEL_CATS = ['train', 'air', 'pax'];
 /* chip 色点令牌：`pax` 是前端合成类，theme.css（只读，本轮不许改）里没有 --k-pax，
    直接拼会得到一个空 background（色点整个消失，比没颜色更糟）。退回它两个成员
    合并前用的 --k-taxi 青绿，视觉上是连续的。 */
-const catToken = (c) => (c === 'pax' ? 'var(--k-taxi)' : `var(--k-${c})`);
+const catToken = (c) => (c === 'pax' ? 'var(--k-taxi)' : `var(--k-${c}, var(--text-2))`);
 
 /* 品名中类的**展示顺序**（用户第 7 条）。取值与后端 `core/rename.py::_MID_CLASS`
    的 9 个中类一一对应 —— 后端是唯一真源，这里只负责排序，
@@ -319,19 +312,23 @@ function wbRenderChips() {
 
 /** KPI 条与信息完整度列共用后端完整度结果，按当前筛选结果重算。 */
 function wbRenderKpis(rows) {
-  // 废弃材料不进合计（后端已源头清零，这里是显示层的第二道闸）
-  const total = rows.filter((r) => !isDiscarded(r))
+  const invoices = wbInvoices(rows);
+  const total = invoices
     .reduce((s, r) => s + (Number(r.amount) || 0), 0);
   const n = (st) => rows.filter((r) => r.completeness === st).length;
   const items = [
-    { label: '张数', value: rows.length },
-    { label: '合计', value: fmtMoney(total), cls: 'accent' },
-    { label: '信息完整', value: n('complete'), cls: 'ok' },
-    { label: '信息待补充', value: n('missing'), cls: 'warn' },
+    { label: '当前发票', value: invoices.length },
+    { label: '列表合计', value: fmtMoney(total), cls: 'accent' },
+    { label: '行程完整', value: n('complete'), cls: 'ok', filter: 'complete' },
+    { label: '行程待补', value: n('missing'), cls: 'warn', filter: 'missing' },
   ];
-  el.wbKpis.innerHTML = items.map((it) =>
-    `<div class="kpi ${it.cls || ''}"><span class="kpi-label">${esc(it.label)}</span>`
-    + `<span class="kpi-value">${esc(String(it.value))}</span></div>`).join('');
+  el.wbKpis.innerHTML = items.map((it) => {
+    const tag = it.filter ? 'button' : 'div';
+    const attrs = it.filter ? ` data-status="${it.filter}" aria-pressed="${wb.status === it.filter}"
+      title="只统计交通和住宿票，点击筛选，再次点击取消"` : '';
+    return `<${tag} class="kpi ${it.cls || ''}"${attrs}><span class="kpi-label">${it.label}</span>`
+      + `<span class="kpi-value">${esc(String(it.value))}</span></${tag}>`;
+  }).join('');
 }
 
 /* 解析状态
@@ -346,6 +343,7 @@ const PARSE_NAME = { done: '完成', todo: '待补全', failed: '解析失败' }
 const PARSE_RANK = { failed: 0, todo: 1, done: 2 };
 
 function wbParseStatus(r) {
+  if (r.kind === 'noninvoice') return 'done';
   const raw = r.parse_status || (r.detail || {}).parse_status;
   if (raw === 'done' || raw === 'todo' || raw === 'failed') return raw;
   if (r.unreadable) return 'todo';
@@ -372,6 +370,7 @@ function wbTypeLabel(r) {
 
 /** 主表格。行高与列宽由 CSS 控制（32px），这里只管内容。 */
 function wbRenderTable(rows) {
+  el.wbGrid.classList.toggle('no-rail', !rows.some((r) => r.kind === 'train'));
   if (!rows.length) {
     el.wbBody.innerHTML = `<tr><td colspan="11"><div class="empty">`
       + `${wb.rows.length ? '没有符合当前筛选条件的发票' : '还没有发票'}</div></td></tr>`;
@@ -389,15 +388,15 @@ function wbRenderTable(rows) {
             ? '票面文字层里没有发票号码和开票日期，可能需要人工核对'
             : '还有票面字段没解析出来，可能需要补全')
         : '票面字段已解析完整');
-    const dead = isDiscarded(r);       // 挂不上的非电子发票：压暗 + 「废弃」徽章
+    const dead = isDiscarded(r);
     /* 勾选态 = 「没在反选集里」（用户第 6 条：可见即已选），默认就是勾上的。
        `data-pick` 存的是 **path** 而不是 id —— 见 wb.unsel 的说明。 */
-    const picked = !wb.unsel.has(r.path);
+    const picked = !dead && !wb.unsel.has(r.path);
     const cls = [picked ? 'sel' : '', wb.activeId === r.id ? 'active' : '',
                  dead ? 'discarded' : ''].filter(Boolean).join(' ');
     return `<tr data-id="${r.id}" class="${cls}">`
       + `<td class="col-pick"><input type="checkbox" data-pick="${esc(r.path)}"`
-      + `${picked ? ' checked' : ''}></td>`
+      + `${dead ? ' disabled' : picked ? ' checked' : ''}></td>`
       + `<td class="col-dot"><span class="kdot" data-cat="${esc(cat)}" `
       + `title="${esc(CAT_NAME[cat])}${r.label ? ' · ' + esc(r.label) : ''}"></span></td>`
       /* 文件名单元格（用户第 ⑨ 条第 7 款 d 项）：**扩展名徽章整块删掉** ——
@@ -405,8 +404,6 @@ function wbRenderTable(rows) {
          是删除不是隐藏：留一个 display:none 的 PDF 前缀，早晚会被谁摸回来。 */
       + `<td class="col-fname" title="${esc(r.filename)}">`
       + `<span class="fname">${esc(r.filename)}</span>`
-      /* 废弃原因直接写在标注上（用户 2026-10-10：「标注废弃原因为非发票」）——
-         只写「废弃」两个字，用户得悬停才知道为什么，等于没标。 */
       + (dead ? `<span class="badge-dead" title="${esc(deadTip(r))}">${esc(deadLabel(r))}</span>` : '')
       + `</td>`
       /* ★ 新增「发票类型」列（用户第 ⑨ 条第 7 款 c 项）—— 原来挂在文件名后面的
@@ -430,23 +427,21 @@ function wbRenderTable(rows) {
          （后端新字段 `row.unreadable`），日期列**不再留一个空格子** ——
          空格子跟「解析失败」分不清。用 --warn 色的小标记 + title 说清原因。
          真的解析出了日期就照旧显示日期（两种情形互斥，标记只在没日期时出现）。 */
-      + `<td class="col-date">${r.date ? esc(r.date) : (r.unreadable
+      + `<td class="col-date">${r.date ? esc(r.date) : (!dead && r.unreadable
           ? '<span class="wb-unread" title="票面文字层里没有发票号码和开票日期，可能需要人工核对">不可读</span>'
           : '<span class="muted">—</span>')}</td>`
       + `<td class="col-seller" title="${esc(r.seller)}">`
       + `${r.seller ? esc(r.seller) : '<span class="muted">—</span>'}</td>`
       + `<td class="col-travel-date">${esc(wbRideDate(r))}</td>`
-      /* 废弃行显式写 ¥0.00 —— 它跟「没解析出金额」不是一回事：
-         这个 0 是后端判废后主动清零的结果，写清楚才不会被人当成解析失败。 */
       + `<td class="col-amount"><span class="amount${r.amount ? '' : ' zero'}">`
-      + `${dead ? fmtMoney(0) : (r.amount ? fmtMoney(r.amount) : '—')}</span></td>`
+      + `${!dead && r.amount ? fmtMoney(r.amount) : '—'}</span></td>`
       /* ★「解析状态」列（用户第 ⑨ 条）：完成 / 待补全 / 失败。
          **不再出现「未核对 / 通过 / 不符」** —— 那是抬头比对的结论（后端 `check`），
          跟「这张票解析干净没有」是两件事，它留在详情面板的「核对结论」块里。
          用 `.pst` 前缀而不是复用 `.st`：`.st.todo` 已经被「处理」列占用为中性灰
          （待处理），而这里的 todo 是「待补全」、要点琥珀色 —— 同名一定串色。 */
       + `<td class="col-check"><span class="pst ${esc(ps)}" `
-      + `title="${esc(psTip)}">${esc(PARSE_NAME[ps] || '—')}</span></td>`
+      + `title="${esc(dead ? deadTip(r) : psTip)}">${dead ? '已排除' : esc(PARSE_NAME[ps] || '—')}</span></td>`
       + `<td class="col-info">${journeyStatusHtml(r)}</td>`
       + '<td class="col-detail-toggle" aria-hidden="true"></td>'
       + `</tr>`;
@@ -483,15 +478,16 @@ function wbRefreshProc() {
 /** 「开始 (N)」的计数 + 按钮可用性。文案由**同一处**算，避免按钮上的数字和左边统计打架。 */
 function wbRenderBar() {
   const sel = wbSelRows();
-  const total = sel.filter((r) => !isDiscarded(r))
+  const total = sel
     .reduce((s, r) => s + (Number(r.amount) || 0), 0);
-  el.wbActionInfo.innerHTML = `已选 <b>${sel.length}</b> 张 · 合计 `
-    + `<span class="hl">${fmtMoney(total)}</span>`
-    + (sel.length < wb.rows.length ? ` <span class="muted">（共 ${wb.rows.length} 张）</span>` : '');
-
-  // `(N)` = 当前勾选行数，动态更新（wbRefreshSel → wbRenderBar，勾一个变一次）
-  el.wbRunLabel.textContent = `开始 (${sel.length})`;
-  el.wbRunBtn.disabled = wbRunBusy || !sel.length;
+  const actions = wbPipelineActions();
+  const names = PIPELINE_ORDER.filter((key) => actions[key]).map((key) => STAGE_NAME[key]);
+  const action = names.length === 1 ? names[0] : '开始';
+  el.wbActionInfo.innerHTML = `已选 <b>${sel.length}</b> / ${wbInvoices(wb.rows).length} 张　<span class="hl">${fmtMoney(total)}</span>`;
+  el.wbRunLabel.textContent = `${action} (${sel.length})`;
+  el.wbRunBtn.disabled = wbRunBusy || !sel.length || !names.length;
+  el.wbRunBtn.title = names.join(' → ') || '请先选择操作';
+  wbRenderRunNote(sel);
   el.wbTripBtn.disabled = !wbTripRows('all').length;
   if (el.wbTripBtn.disabled) wbSetTripMenu(false);
   else if (!el.wbTripMenu.hidden) wbRenderTripMenu();
@@ -508,16 +504,50 @@ function wbRenderBar() {
  */
 
 /** 底栏右侧的说明文字：执行中就显示阶段文案，空闲就说明将要跑哪几步。 */
-function wbRenderRunNote() {
-  if (wbRunBusy) return;                       // 执行中由 wbSetStage 接管，别覆盖它
-  const on = wbPipelineActions();
-  const names = PIPELINE_ORDER.filter((k) => on[k]).map((k) => STAGE_NAME[k]);
-  /* ⑩ 没选输出目录不再拦人执行 —— 那就得**明说**会落到哪：后端默认目录 = 当前用户真实桌面下的
-     「发票处理输出」（保存文件时才创建）。填了目录才显示路径，避免这行字太长挤爆底栏。 */
-  const dirTip = (el.gOutDir.value || '').trim() ? '' : ' · 输出目录：默认（桌面\\发票处理输出）';
-  el.wbRunNote.textContent = (names.length
-    ? `将按固定顺序执行：${names.join(' → ')}`
-    : '一个核对待办都没勾，开始前请至少勾一项') + dirTip;
+function wbRenderRunNote(rows = wbSelRows()) {
+  if (wbRunBusy) return;
+  const actions = wbPipelineActions();
+  const tips = [];
+  const inplace = actions.rename && sePrefs.renameMode === 'inplace';
+  if (inplace) {
+    if (rows.some((r) => r.source_kind === 'vault')) tips.push('库内副本请改用复制');
+    if (rows.some((r) => r.source_kind === 'file')) tips.push('原地改名');
+    if (rows.some((r) => r.source_kind === 'upload')) tips.push('修改上传副本');
+  } else if (actions.rename) tips.push('复制改名');
+  const needHeader = actions.check && !el.gExpName.value.trim() && !el.gExpTax.value.trim();
+  if (needHeader) tips.push('填写抬头后可核对');
+  const showDir = actions.merge || (actions.rename && !inplace);
+  const dir = el.gOutDir.value.trim() || '桌面 / 发票处理输出';
+  if (showDir) tips.push(dir.length > 36 ? '… / ' + dir.split(/[\\/]/).filter(Boolean).pop() : dir);
+  const note = el.wbRunNote;
+  note.classList.toggle('attention', inplace || needHeader);
+  note.textContent = tips.join(' · ') || (actions.check ? '查看核对抬头' : '执行设置');
+  if (showDir) tips[tips.length - 1] = dir;
+  note.title = (tips.join(' · ') || note.textContent) + '　点击修改设置';
+}
+
+/** 仅保存在本页内存，避免在浏览器里额外留存报销信息。 */
+const wbRecords = [];
+function wbRecord(title, url = '', issues = [], output = '') {
+  const messages = [...new Set(issues.filter(Boolean))];
+  wbRecords.unshift({ title, url, messages, output, time: new Date().toLocaleTimeString('zh-CN') });
+  wbRecords.length = Math.min(wbRecords.length, 20);
+  const btn = $('wbHistory');
+  btn.hidden = false;
+  btn.classList.toggle('attention', !!messages.length);
+  btn.textContent = messages.length ? `查看提醒 (${messages.length})` : '本次记录';
+}
+
+function wbShowRecords() {
+  $('wbRecordList').innerHTML = wbRecords.map(({ title, url, messages, output, time }) =>
+    `<section><header><time>${esc(time)}</time><b>${esc(title)}</b>`
+    + (url ? `<a target="_blank" rel="noopener" href="${esc(url)}">打开报告</a>` : '') + '</header>'
+    + (output ? `<p>${esc(output)}</p>` : '')
+    + (messages.length ? '<ul>' + messages.map((m) => `<li>${esc(m)}</li>`).join('') + '</ul>' : '')
+    + '</section>').join('');
+  $('wbRecords').showModal();
+  $('wbHistory').textContent = '本次记录';
+  $('wbHistory').classList.remove('attention');
 }
 
 /** 读底栏四个开关 → `actions` 对象（字段名与后端契约一致）。 */
@@ -542,7 +572,7 @@ function wbSetStage(step, cur, total) {
 /** 「已选」= 当前筛选结果减去用户手动取消的那些行（用户第 6 条）。
     ⚠️ 用 path 做键，**不用 id**：id 是 wb.rows 的下标，每次 wbLoad 都会重排。 */
 function wbSelRows() {
-  return wbVisible().filter((r) => !wb.unsel.has(r.path));
+  return wbInvoices(wbVisible()).filter((r) => !wb.unsel.has(r.path));
 }
 
 function wbSetProc(paths, state) {
@@ -766,7 +796,9 @@ async function wbRunPipeline() {
          退化成「跑完了」而不是逐行编状态。 */
       wbSetProc(paths, 'done');
     }
-    wbRefreshProc();
+    // 原地改名后复选框的 data-pick 和文件名单元格也必须同步。
+    if (data.rows?.some((row) => row.original_path && row.original_path !== row.path)) wbRender();
+    else wbRefreshProc();
 
     // 逐行状态变了，顺手把详情侧栏刷一遍（引用的是同一个行对象）
     if (wb.activeId != null) renderDetail(wb.rows.find((r) => r.id === wb.activeId));
@@ -786,9 +818,16 @@ async function wbRunPipeline() {
     const resultTitle = PIPELINE_ORDER.filter((k) => resultActions[k])
       .map((k) => STAGE_NAME[k]).join('、') + '结果';
     const reportUrl = data.report_url || data.preview_url;
+    const merge = data.stages?.merge;
+    const reminders = [...(data.warnings || []), ...(data.skipped || [])
+      .filter((item) => item.need_human || item.step === 'check')
+      .map((item) => [item.filename, item.reason].filter(Boolean).join(' · '))];
+    wbRecord(resultTitle, reportUrl, reminders, merge?.merged_path);
+    vaultRefreshStat();
+    if (merge?.error) toast(merge.error, 'err', 6000);
     if (reportUrl) {
       gotoPreview(tab, reportUrl);
-      if (data.vault_failed !== null && !Number(data.vault_failed)) {
+      if (!merge?.error && data.vault_failed !== null && !Number(data.vault_failed)) {
         toast(`${resultTitle}已在新标签页打开`, 'ok');
       }
       return;
@@ -812,14 +851,14 @@ async function wbRunPipeline() {
 /** 失败提示：沿用 #resultModal（和 gShowResult 同一套外壳），
     失败时隐藏「打开输出目录」——没有产物，点开只会看到一个空目录。 */
 function wbShowRunFail(msg, outDir, n) {
+  wbRecord('处理未完成', '', [msg]);
   el.resultIcon.className = 'modal-icon err';
   el.resultIcon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>';
-  el.resultTitle.textContent = '流水线未执行';
+  el.resultTitle.textContent = '处理未完成';
   el.resultBody.innerHTML = `
     <div class="kv"><span>选中张数</span><b>${n} 张</b></div>
     <div class="muted" style="line-height:1.7;margin:10px 0 4px">${esc(msg)}</div>
-    <div class="path">可能原因：后端 <code>POST /api/pool/run</code> 还没部署，或服务未重启。
-      这一步已安全退出，发票文件、列表与勾选都没有被改动。</div>`;
+    <div class="path">请按提示检查所选文件和输出目录后重试。</div>`;
   el.openFolderBtn.style.display = 'none';
   el.resultModal.hidden = false;
   toast('流水线未执行：' + msg, 'err');
@@ -969,15 +1008,19 @@ async function wbRunTrip(scope) {
        /api/train/run 或 /api/hotel/run —— 那两个接口是旧模块的单据线，
        回退只会让同一批票生成两张不一样的行程单。 */
     if (data && data.ok) {
+      wbRecord(data.filename || '行程单', data.preview_url);
       gotoPreview(tab, data.preview_url);
       toast(`行程单已生成：${data.filename || ''}`, 'ok');
       return;
     }
     closeTab(tab);
-    toast((data && data.error) || '生成行程单失败', 'err');
+    const msg = data?.error || '生成行程单失败';
+    wbRecord('行程单未生成', '', [msg]);
+    toast(msg, 'err');
   } catch (e) {
     hideOverlay();
     closeTab(tab);
+    wbRecord('行程单未生成', '', [e.message]);
     toast('请求失败：' + e.message, 'err');
   } finally {
     el.wbTripBtn.disabled = !wbTripRows('all').length;
@@ -998,7 +1041,7 @@ function wbRender() {
   const has = wb.rows.length > 0;
   el.wbEmpty.hidden = has;
   el.wbBar.hidden = !has;
-  el.wbKpis.hidden = false;         // KPI 条常驻：无数据时也显示 0 张 / ￥0.00 / 通过 0 / 待确认 0
+  el.wbKpis.hidden = !has;
   el.wbFilters.hidden = !has;
   el.wbGridWrap.hidden = !has;      // 无数据时隐藏表格：只有表头、0 行的是死区
   el.wbActionbar.hidden = !has;
@@ -1010,24 +1053,20 @@ function wbRender() {
   wbSetDetailCollapsed(el.detailPanel.classList.contains('collapsed'));
 
   if (!has) {
-    wbRenderKpis([]);               // 常驻 KPI：数值 0 就是 0，不造假
+    el.wbKpis.replaceChildren();
     el.wbChips.innerHTML = '';
     el.wbBody.innerHTML = '';
     renderDetail(null);
     return;
   }
 
-  el.wbTip.textContent = `共 ${wb.rows.length} 张 · 拖入或点右侧按钮继续添加`;
+  el.wbTip.textContent = wb.summary;
   wbRenderChips();
   const rows = wbVisible();
   wbRenderKpis(rows);
   wbRenderTable(rows);
-  /* 表头「全选」必须跟着筛选结果一起刷新 —— 用户第 6 条报的
-     「点了『全部』下方打勾的还是那 85 条」，真凶就是这里：
-     表头这个复选框从来没人重算过，标签切换后它一直停在上一次的状态上。 */
-  el.wbPickAll.checked = rows.length > 0 && rows.every((r) => !wb.unsel.has(r.path));
+  wbSyncPickAll(rows);
   wbRenderBar();
-  wbRenderRunNote();
 }
 
 /* 解析进度：真进度条 + 轮询
@@ -1182,15 +1221,24 @@ async function wbLoadNow(paths) {
       toast('扫描结果不完整，请重新导入', 'err');
       return false;
     }
-    const previous = new Set(wb.rows.map((r) => r.path));
     const activePath = wb.rows.find((r) => r.id === wb.activeId)?.path;
     wb.sourcePaths = new Set(allPaths);
     wb.scanId = String(data.scan_id);
     wb.rows = data.rows;
+    wb.summary = [
+      `发票 ${data.invoice_count ?? wbInvoices(wb.rows).length} 张`,
+      data.material_count && `材料 ${data.material_count} 份`,
+      data.pending_count && `待判定 ${data.pending_count} 份`,
+    ].filter(Boolean).join(' · ');
     wb.rows.forEach((r, i) => { r.id = i; tripOvApplyTo(r); });
     wb.activeId = wb.rows.find((r) => r.path === activePath)?.id ?? null;
-    const added = wb.rows.filter((r) => !previous.has(r.path)).length;
     wbRender();
+    if (activePath) renderDetail(wb.rows.find((r) => r.id === wb.activeId));
+    vaultRefreshStat();
+    wbRecord(`导入后 · ${wb.summary}`, '', [
+      ...(data.errors || []).map((e) => [e.filename, e.reason].filter(Boolean).join(' · ')),
+      ...(data.warnings || []),
+    ]);
     const hasErrors = !!(data.errors && data.errors.length);
     const hasWarnings = !!(data.warnings && data.warnings.length);
     if (hasErrors) {
@@ -1204,7 +1252,7 @@ async function wbLoadNow(paths) {
       toast(`${data.warnings.length} 组同号文件信息不一致，请在重复副本详情中核对`, 'err', 5000);
     }
     if (!hasErrors && !hasWarnings) {
-      toast(added ? `已添加 ${added} 张发票` : '工作台已更新', added ? 'ok' : 'info');
+      toast(wb.summary, data.pending_count ? 'info' : 'ok');
     }
     return true;
   } catch (e) {
@@ -1244,14 +1292,21 @@ function wbRefreshSel() {
   el.wbBody.querySelectorAll('input[data-pick]').forEach((box) => {
     /* `box.dataset.pick` 是 `esc(r.path)` 写进 HTML 属性、再由浏览器解析回来的原文，
        所以可以直接和 `r.path` / `wb.unsel` 里的 key 比。 */
-    const on = !wb.unsel.has(box.dataset.pick);
+    const on = !box.disabled && !wb.unsel.has(box.dataset.pick);
     box.checked = on;
     const tr = box.closest('tr');
     if (tr) tr.classList.toggle('sel', on);
   });
-  // 表头「全选」= 当前筛选结果**全部没被手动取消**（不是「用户点过全选」）
-  el.wbPickAll.checked = rows.length > 0 && rows.every((r) => !wb.unsel.has(r.path));
+  wbSyncPickAll(rows);
   wbRenderBar();
+}
+
+function wbSyncPickAll(visible) {
+  const rows = wbInvoices(visible);
+  el.wbPickAll.disabled = !rows.length;
+  const checked = rows.filter((r) => !wb.unsel.has(r.path)).length;
+  el.wbPickAll.indeterminate = checked > 0 && checked < rows.length;
+  el.wbPickAll.checked = checked > 0 && checked === rows.length;
 }
 
 function wbRefreshActive() {
@@ -1405,15 +1460,10 @@ function detailAttachHtml(r) {
     + `</div>`;
 }
 
-/** 废弃说明：为什么这一行被标废、它还在不在列表里。用户要的是「标注」不是「删除」。
-    注：同票重复副本已整行移出列表，所以这里只剩「它不是发票」一种废弃原因。 */
 function detailDiscardHtml(r) {
   if (!isDiscarded(r)) return '';
-  return `<div class="detail-sec"><h4>废弃标记</h4>`
-    + `<p class="detail-note"><b>废弃原因：它不是发票</b>（行程单 / 报销单据 / 报销辅助材料这一类），`
-    + `在同批里也匹配不上任何宿主发票 —— 因此标注<b>废弃</b>：`
-    + `金额不进合计，但<b>仍保留在列表里</b>供你核对，不会自动删除。</p>`
-    + `</div>`;
+  return `<div class="detail-sec"><h4>${esc(deadLabel(r))}</h4>`
+    + `<p class="detail-note">${esc(deadTip(r))}</p></div>`;
 }
 
 /** 代表件的「重复副本」区块：同票的其它副本已去重、不单独成行，只在这里以「+N 副本」呈现。
@@ -1463,6 +1513,8 @@ function renderDetail(r) {
     return;
   }
   el.detailTitle.textContent = r.filename;
+  el.detailTitle.title = r.path;
+  const source = { vault: '发票库副本', upload: '上传副本', file: '原始文件' }[r.source_kind] || '文件';
 
   /* 票面预览（用户第 ⑥ 条）
      改前：PDF 内嵌 `<iframe>`、OFD 只给一句「无法在页面内渲染」+ 新标签链接；
@@ -1520,11 +1572,10 @@ function renderDetail(r) {
   // 可编辑的行程信息置顶，核对结论和票面查阅内容随后。
   el.detailBody.innerHTML =
     journeyEditorHtml(r, r.journey_edited ? {} : (tripOvAll()[r.path] || {}))
-    + checkBlock
-    + detailDiscardHtml(r)
+    + (isDiscarded(r) ? detailDiscardHtml(r) : checkBlock)
     + detailDupHtml(r)
     + detailAttachHtml(r)
-    + `<div class="detail-sec"><h4>票面预览</h4>${preview}</div>`
+    + `<div class="detail-sec"><h4>票面预览 · ${source}</h4>${preview}</div>`
     + kvBlock('票面信息', base)
     + (extraRows.length ? kvBlock(d.kind === 'train' ? '车票信息' : '住宿信息', extraRows) : '');
 
@@ -1870,6 +1921,37 @@ function dtAttach(input) {
 
 /* 工作台事件 */
 function bindWorkbench() {
+  $('wbHistory').addEventListener('click', wbShowRecords);
+  el.wbRunNote.addEventListener('click', () => switchModule('settings'));
+  el.wbKpis.addEventListener('click', (event) => {
+    const filter = event.target.closest('[data-status]')?.dataset.status;
+    if (!filter) return;
+    wb.status = el.wbStatus.value = wb.status === filter ? 'all' : filter;
+    wbRender();
+    el.wbKpis.querySelector(`[data-status="${filter}"]`)?.focus();
+  });
+  const compact = window.matchMedia('(max-width: 1180px)');
+  if (compact.matches) wbSetDetailCollapsed(true);
+  compact.addEventListener('change', (event) => wbSetDetailCollapsed(event.matches));
+  const grip = $('wbResize');
+  const setWidth = (width) => {
+    const px = Math.max(260, Math.min(width, 540, innerWidth - 890));
+    el.detailPanel.style.setProperty('--detail-w', px + 'px');
+    grip.setAttribute('aria-valuenow', String(px));
+  };
+  grip.addEventListener('pointerdown', (event) => {
+    grip.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  grip.addEventListener('pointermove', (event) => {
+    if (grip.hasPointerCapture(event.pointerId)) setWidth(innerWidth - event.clientX);
+  });
+  grip.addEventListener('dblclick', () => el.detailPanel.style.removeProperty('--detail-w'));
+  grip.addEventListener('keydown', (event) => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    setWidth(el.detailPanel.offsetWidth + (event.key === 'ArrowLeft' ? 20 : -20));
+  });
   // 空状态投放条：点投放条本身（不点里面的按钮）→ 选文件
   el.wbHero.addEventListener('click', (e) => {
     if (e.target.closest('button')) return;
@@ -1902,7 +1984,7 @@ function bindWorkbench() {
     const on = tgl.getAttribute('aria-pressed') !== 'true';
     tgl.setAttribute('aria-pressed', on ? 'true' : 'false');
     tgl.classList.toggle('on', on);
-    wbRenderRunNote();
+    wbRenderBar();
   });
 
   el.wbRunBtn.addEventListener('click', wbRunPipeline);
@@ -1942,7 +2024,7 @@ function bindWorkbench() {
 
   el.wbClear.addEventListener('click', () => {
     if (!wb.rows.length) return;
-    wb.rows = []; wb.sourcePaths.clear(); wb.unsel.clear();
+    wb.rows = []; wb.summary = ''; wb.sourcePaths.clear(); wb.unsel.clear();
     wb.cats = new Set(); wb.status = 'all'; wb.from = ''; wb.to = ''; wb.q = ''; wb.mid = 'all';
     wb.activeId = null;
     // 逐行状态与快照 id 一并作废：scan_id 对应的是**刚被清空的这批行**，
@@ -2039,7 +2121,7 @@ function bindWorkbench() {
 
   // 全选 / 取消全选（只作用于当前筛选出来的行；写的是**反选集** wb.unsel）
   el.wbPickAll.addEventListener('change', (e) => {
-    const rows = wbVisible();
+    const rows = wbInvoices(wbVisible());
     rows.forEach((r) => { if (e.target.checked) wb.unsel.delete(r.path); else wb.unsel.add(r.path); });
     wbRefreshSel();
   });
@@ -2051,6 +2133,7 @@ function bindWorkbench() {
     const id = Number(tr.dataset.id);
     if (e.target.closest('input[data-pick]')) return;   // 勾选框自己有 change 事件
     wb.activeId = id;
+    if (compact.matches) wbSetDetailCollapsed(false);
     renderDetail(wb.rows.find((r) => r.id === id));
     wbRefreshActive();
   });
@@ -2077,12 +2160,6 @@ function bindWorkbench() {
   }
   if (el.weVaultCard) {
     el.weVaultCard.addEventListener('click', () => switchModule('vault'));
-    // 卡片是 role="button" 的 section，键盘要能进（Enter / Space）
-    el.weVaultCard.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      e.preventDefault();          // Space 不拦会把容器再滚一下
-      switchModule('vault');
-    });
   }
 }
 

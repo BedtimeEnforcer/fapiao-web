@@ -245,12 +245,12 @@ def _md5_file(path: str) -> str:
     return h.hexdigest()
 
 
-def _unique_dst(directory: str, name: str) -> str:
+def _unique_dst(directory: str, name: str, reserved: set[str]) -> str:
     """同名冲突 → 在**扩展名前**加 ` (2)`、` (3)` …（存储布局冻结口径）。"""
     base, ext = os.path.splitext(name)
     dst = os.path.join(directory, name)
     n = 2
-    while os.path.exists(dst):
+    while os.path.lexists(dst) or _norm_key(dst) in reserved:
         dst = os.path.join(directory, f"{base} ({n}){ext}")
         n += 1
     return dst
@@ -405,7 +405,7 @@ def _row_dict(r: sqlite3.Row) -> dict:
     """接口用的行对象，键名**冻死**（前端已按此实现）。"""
     meta = _cached_or_cols(r)
     ofd = (parse.ofd_display_fields(r["stored_path"])
-           if str(r["ext"] or "").lower().lstrip(".") == "ofd" else {})
+           if str(r["ext"] or "").lower().lstrip(".") == "ofd" and r["kind"] not in ("noninvoice", "unknown") else {})
     if ofd:
         meta = dict(meta, **ofd)
     return {
@@ -530,6 +530,9 @@ def ingest(paths, metas: MetaMap | None = None) -> dict:
 
     if items:
         _init()
+        # 旧版本改名后可能只剩数据库记录。不要让新副本占用这些路径。
+        with closing(_connect()) as con:
+            reserved = {_norm_key(r[0]) for r in con.execute("SELECT stored_path FROM invoices")}
         for src in items:
             name = os.path.basename(src)
             data = _read(src) if os.path.isfile(src) else _UNREADABLE
@@ -541,8 +544,16 @@ def ingest(paths, metas: MetaMap | None = None) -> dict:
 
             digest = hashlib.md5(data).hexdigest()
             hit = cache.get(_norm_key(src))
-            # 重复件保留现有副本。以票面明确的客票号或住宿项目修正旧分类。
-            if _exists(digest):
+            # 重复件保留现有副本。重新导入时可修正旧版误归为增值税发票的材料和车票、住宿票。
+            with closing(_connect()) as con:
+                existing = con.execute("SELECT stored_path FROM invoices WHERE md5 = ?",
+                                       (digest,)).fetchone()
+            if existing:
+                if not copy_matches(existing[0], digest):
+                    failed += 1
+                    if len(errors) < MAX_ERRORS:
+                        errors.append(f"{name}：已登记的库内副本缺失或内容不符，请保留原件并检查发票库")
+                    continue
                 if _ext_of(src) == "pdf" and hit and _supports_kind_correction(hit):
                     try:
                         _correct_cached_invoice_kind(digest, hit)
@@ -554,7 +565,7 @@ def ingest(paths, metas: MetaMap | None = None) -> dict:
                 skipped += 1
                 continue
 
-            # 解析与复制都在锁外做（PDF 解析慢，锁内只做「查重 + 落盘 + 登记」）
+            # 解析在锁外做，分配副本路径和复制登记在同一把锁内完成。
             #
             # 缓存口径（`metas` 命中时**解析这一步整个跳过**）：
             #   * `meta`（库的 9 个列）仍由 `_meta_from` 从同一份缓存值映射出来，
@@ -575,11 +586,13 @@ def ingest(paths, metas: MetaMap | None = None) -> dict:
                 continue
             month_dir = os.path.join(VAULT_DIR, _month_dir())
             os.makedirs(month_dir, exist_ok=True)
-            dst = _unique_dst(month_dir, name)
             copied = ""
             try:
-                copied = _copy(src, dst)
                 with _LOCK:
+                    dst = _unique_dst(month_dir, name, reserved)
+                    copied = _copy(src, dst)
+                    if _md5_file(copied) != digest:
+                        raise OSError("复制时文件发生变化，请重新导入")
                     _init()
                     with closing(_connect()) as con:
                         try:
@@ -623,7 +636,8 @@ def ingest(paths, metas: MetaMap | None = None) -> dict:
 
 
 def _supports_kind_correction(meta: dict) -> bool:
-    return bool((meta.get("kind") == "train" and meta.get("ticket_no"))
+    return bool((meta.get("kind") == "noninvoice" and meta.get("document_rules"))
+                or (meta.get("kind") == "train" and meta.get("ticket_no"))
                 or (meta.get("kind") == "hotel" and "住宿" in (meta.get("item_name") or "")))
 
 
@@ -662,18 +676,21 @@ def _safe_remove(path: str) -> None:
 
 
 def _copy(src: str, dst: str) -> str:
-    """复制原件 → 库内副本（`shutil.copy2` 保留时间戳；**只读 src，绝不改它**）。
-
-    先写 `dst` 再返回 `dst`；调用方若在登记阶段失败，用 `_safe_remove` 清掉。
-    """
-    shutil.copy2(src, dst)
+    """仅写入独占新建的副本，失败时只清理本次创建的文件。"""
+    with open(src, "rb") as source, open(dst, "xb") as target:
+        try:
+            shutil.copyfileobj(source, target)
+            target.flush()
+        except OSError:
+            target.close()
+            _safe_remove(dst)
+            raise
+    try:
+        shutil.copystat(src, dst)
+    except OSError:
+        _safe_remove(dst)
+        raise
     return dst
-
-
-def _exists(digest: str) -> bool:
-    with closing(_connect()) as con:
-        return con.execute("SELECT 1 FROM invoices WHERE md5 = ? LIMIT 1",
-                           (digest,)).fetchone() is not None
 
 
 def delete_items(ids) -> dict:
@@ -696,7 +713,7 @@ def delete_items(ids) -> dict:
             return _delete_rows(con, set(wanted))
 
 
-def _vault_copy_path(path: str) -> bool:
+def is_vault_copy(path: str) -> bool:
     """只允许处理库内副本，解析符号链接后也必须仍在库目录内。"""
     if not path:
         return False
@@ -705,6 +722,24 @@ def _vault_copy_path(path: str) -> bool:
         target = os.path.normcase(os.path.realpath(path))
         return os.path.commonpath((root, target)) == root and target != root
     except (OSError, ValueError):
+        return False
+
+
+def registered_copy_matches(path: str, digest: str) -> bool:
+    """从发票库重导时，拒绝旧版多个记录共用一路径或内容错位的副本。"""
+    if not os.path.isfile(DB):
+        return False
+    with closing(_connect()) as con:
+        rows = con.execute("SELECT md5 FROM invoices WHERE stored_path = ? COLLATE NOCASE",
+                           (os.path.abspath(path),)).fetchall()
+    return len(rows) == 1 and rows[0]["md5"] == digest
+
+
+def copy_matches(path: str, digest: str) -> bool:
+    """库内文件既要处在库目录中，也要仍是该记录对应的内容。"""
+    try:
+        return is_vault_copy(path) and _md5_file(path) == digest
+    except OSError:
         return False
 
 
@@ -719,12 +754,12 @@ def _delete_rows(con: sqlite3.Connection, wanted: set[int]) -> dict:
         chunk = wanted_ids[chunk_start:chunk_start + 500]
         marks = ",".join("?" * len(chunk))
         for row in con.execute(
-                f"SELECT id, stored_path FROM invoices WHERE id IN ({marks})", chunk):
-            rows[row["id"]] = row["stored_path"]
+                f"SELECT id, stored_path, md5 FROM invoices WHERE id IN ({marks})", chunk):
+            rows[row["id"]] = (row["stored_path"], row["md5"])
     deleted = freed = failed = cleanup_failed = 0
     recovery_paths = []
-    for item_id, path in rows.items():
-        if not _vault_copy_path(path):
+    for item_id, (path, digest) in rows.items():
+        if not copy_matches(path, digest) or not registered_copy_matches(path, digest):
             failed += 1
             continue
         staged = ""

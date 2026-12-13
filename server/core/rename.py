@@ -8,7 +8,7 @@ import re
 # ⚠️ 方向不能反：rename 依赖 parse（本行 import），若让 parse 反过来 import rename
 # 就会形成循环导入。所以常量只能定义在 parse.py。
 from .parse import (_normalize_cjk, extract_invoice_fields, extract_pdf_texts,
-                    find_star_item, STRONG_KW, is_trip_sheet)
+                    find_star_item, STRONG_KW, is_trip_sheet, invoice_exclusion)
 
 
 def _sanitize_filename_part(s, max_len=20):
@@ -377,6 +377,7 @@ def parse_invoice_for_rename(filepath):
         return result
 
     raw_text, read_error = extract_pdf_texts(filepath)
+    read_error = read_error or invoice_exclusion(raw_text, filepath)
     if read_error:
         result['error'] = read_error
         return result

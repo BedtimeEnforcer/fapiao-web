@@ -3,7 +3,7 @@
 
 PDF 文字提取使用 pdfplumber，铁路票字体映射失败时由 pypdfium2 后备提取。
 
-extract_pdf_texts 带 (路径, mtime) 内存缓存，正则都预编译到模块级常量。
+性能：extract_pdf_texts 带 (路径, 内容摘要) 内存缓存，避免同一文件被多模块重复解析。
 """
 import os
 import re
@@ -212,38 +212,88 @@ def is_trip_sheet(text):
     return ('上车时间' in text and '起点' in text and '终点' in text)
 
 
-# 非电子发票（行程单 / 报销单据 / 报销辅助材料）
-# 用户口径（2026-10-10）：这类文件「不是发票」，导入时就分到**非电子发票**，
-# 不进金额合计、不进地图轨迹、不当发票用。
-#
-# 判据是**两条「与」关系**，缺一不可：
-#   ① 命中行程 / 明细 / 清单 / 报销单类特征词
-#   ② 取不到发票号码 —— 电子发票（含数电票）一定有发票号码，取不到才可能是附件
-# 只靠 ① 会把真发票误伤（有些发票备注栏里也写「报销单」），只靠 ② 会把
-# 号码抽失败的普通发票全判成附件（那样它们的金额会从合计里消失）。
-#: 2026-10-12 补「运单明细」：顺丰快递电子发票的**报销凭证**版式（表头行 + 值行、
-#: 行内不带冒号）正文第一行就是「顺丰电子发票 — 运单明细」，旧词表里没有这个词，
-#: 于是被当成正经发票（kind='vat'、票种显示「发票」），而票号/日期/金额其实一个都抽不到。
-#: 加词后走 ① + ② 两条「与」判据仍成立（该版式 extract_invoice_no 实测返回 ''）。
+# ── 导入、合并和旧模块共用的文档判别 ─────────────────────────
+# 只压缩空白与常见排版分隔符，不把文件名拼入发票证据。
+_RE_DOC_SPACE = re.compile(r'[\s\u200b\u3000_·—|：:－-]+')
+_RE_SHIPPING = re.compile(
+    r'(?:运单|发货|寄件|寄递|快递|物流|托寄物|寄送|寄运)(?:费用|信息|数据)?(?:明细|清单|列表)'
+    r'|(?:顺丰|速运|快递|物流)(?:月结)?(?:对账单|结算明细)')
+_RE_APPROVAL = re.compile(
+    r'临时采购|采购(?:费用|物品|物资)?(?:申请|审批|审核)|(?:事前|费用|用款|付款|支付|出差|报销|借款|请款|用车|合同)(?:申请|审批|审核)'
+    r'|(?:审批|审核|申请|请购|请款|付款)(?:流程|单据|单|表)|审批记录|审批详情')
 _RE_NONINVOICE_HINT = re.compile(
-    r'行程单|行程明细|行程清单|行程表|报销单据|报销单|报销清单|报销凭证'
-    r'|费用清单|辅助材料|运单明细')
+    rf'(?P<shipping>{_RE_SHIPPING.pattern})|(?P<approval>{_RE_APPROVAL.pattern})'
+    r'|(?P<trip>行程单|行程明细|行程清单|行程表)|报销单据|报销单|报销清单|报销凭证|费用清单|辅助材料')
+_RE_FISCAL_TITLE = re.compile(
+    r'电子发票[（(](?:普通发票|增值税|专用发票|铁路电子客票|航空运输电子客票)'
+    r'|增值税(?:电子)?(?:普通|专用)发票|全面数字化的电子发票|电子普通发票|通用(?:机打|定额)发票')
+_RE_TRAVEL_TICKET = re.compile(r'铁路电子客票|航空运输电子客票行程单|电子客票号|客票号码')
+_RE_APPROVAL_FIELDS = re.compile(r'申请人|申请部门|申请事由|申请金额|审批人|审批意见|审核人|审核意见|审批状态|审批时间')
+_RE_SHIPPING_FIELDS = re.compile(r'运单号|寄件时间|寄件人|寄方|收件人|收方|计费重量|托寄物|签收时间')
+PENDING_DOCUMENT = '待判定'
+
+
+def _material_label(compact: str) -> str:
+    hint = _RE_NONINVOICE_HINT.search(compact)
+    if hint:
+        return {'shipping': '发货明细', 'approval': '审核单', 'trip': '行程单'}.get(hint.lastgroup, '报销单据')
+    if len(set(_RE_APPROVAL_FIELDS.findall(compact))) >= 2:
+        return '审核单'
+    if len(set(_RE_SHIPPING_FIELDS.findall(compact))) >= 2:
+        return '发货明细'
+    return ''
+
+
+def invoice_exclusion(text: str, filename: str = '') -> str:
+    """返回非发票类型或“待判定”，空串表示可以进入发票处理流程。
+
+    材料上引用的票号、20 位运单号和货币金额都不能单独证明它是发票。
+    文件名仅在缺少票面证据时提示材料类别，不能覆盖正式发票。
+    """
+    compact = _RE_DOC_SPACE.sub('', text or '')
+    title = _RE_FISCAL_TITLE.search(compact)
+    # 表头明确为材料时，后文引用的开票日期、价税合计等不能改变文档类型。
+    # 正式发票的备注、品名和附件说明不属于表头。
+    header = re.split(r'发票号码?|开票日期|购买方|销售方|价税合计|项目名称|备注', compact, maxsplit=1)[0]
+    if not _RE_FISCAL_TITLE.search(header) and '航空运输电子客票行程单' not in header:
+        material = _material_label(header[:80])
+        if material:
+            return material
+    parties = '购买方' in compact and '销售方' in compact
+    total = '价税合计' in compact
+    number = '发票号' in compact or '发票代码' in compact
+    issued = '开票日期' in compact
+    travel = _RE_TRAVEL_TICKET.search(compact)
+    # 正规发票的备注也可能提到审批单/运单明细；航空电子客票行程单本身可以是发票。
+    if (title and (total or parties or issued or number)
+            or parties and (total or number or issued)
+            or total and (issued or '税额' in compact or '纳税人识别号' in compact)
+            or travel and (issued or '票价' in compact or '票款' in compact)):
+        return ''
+
+    material = _material_label(compact)
+    if material:
+        return material
+    # 只有号码、日期或金额栏的弱证据时，明确的材料文件名优先。
+    name_hint = _material_label(_RE_DOC_SPACE.sub('', os.path.basename(filename)))
+    if name_hint and not title:
+        return name_hint
+    if title or (number and (issued or total) and extract_invoice_no(text or '')):
+        return ''
+    if ('电子发票' in compact or '发票监制章' in compact) and (total or number or issued):
+        return ''
+    if (('发票' in compact or '税额' in compact or '纳税人识别号' in compact)
+            and extract_invoice_no(text or '') and extract_invoice_date(text or '')):
+        return ''
+    if re.search(r'[一-龥]{2,8}站?[GDCKTZ]\d{2,5}[一-龥]{2,8}', compact) and (
+            '车厢' in compact or '车次' in compact or '票价' in compact or '座' in compact):
+        return ''
+    return PENDING_DOCUMENT
 
 
 def is_noninvoice(text):
-    """是否为「非电子发票」（行程单 / 报销单据 / 报销辅助材料）。
-
-    与 is_trip_sheet 的关系：is_trip_sheet 是**网约车行程单**的结构化强判据
-    （抬头 or 表头），is_noninvoice 是**整类非发票材料**的判据，覆盖它以及
-    行程明细、费用清单、报销凭证等。两者可以叠加：先按 is_noninvoice 把整类
-    挡在发票流程之外，再看有没有行程明细可抽。
-
-    ⚠️ 判定放在本模块（下层）而不是 rename.py：facets 要用它做「导入即分类」
-    的闸门，而 rename.py 顶部 import 了 parse.py，反过来会循环导入。
-    """
-    if not text or not _RE_NONINVOICE_HINT.search(text):
-        return False
-    return not extract_invoice_no(text)
+    """明确识别的辅助材料。信息不足的文档单独标为待判定。"""
+    return invoice_exclusion(text) not in ('', PENDING_DOCUMENT)
 
 
 def trip_sheet_brief(text):
@@ -540,7 +590,7 @@ _RE_PARTY_OFD = re.compile(r'([一-鿿（）()·]{4,30})\s+([0-9A-Z]{18})')
 
 _CJK = r'[一-鿿]'
 
-# 文本提取缓存：键=(abspath, mtime)，值=(text, err)
+# 文本提取缓存：键=(abspath, 内容摘要)，值=(text, err)
 _text_cache = {}
 _text_cache_lock = threading.Lock()
 
@@ -553,19 +603,17 @@ _TEXT_CACHE_MAX = 256
 
 def _cache_key(path):
     try:
-        return (os.path.abspath(path), os.path.getmtime(path))
+        return (os.path.abspath(path), file_md5(path))
     except OSError:
         return (os.path.abspath(path), -1)
 
 
-def _cache_get(path):
-    k = _cache_key(path)
+def _cache_get(k):
     with _text_cache_lock:
         return _text_cache.get(k)
 
 
-def _cache_put(path, value):
-    k = _cache_key(path)
+def _cache_put(k, value):
     with _text_cache_lock:
         if len(_text_cache) >= _TEXT_CACHE_MAX:
             _text_cache.clear()
@@ -841,9 +889,10 @@ def extract_pdf_texts(filepath):
     """提取 PDF/OFD 文字与表格文本；返回 (文本, 错误信息)。
 
     支持格式：PDF(带文字层)、OFD(中国电子发票标准格式)。
-    扫描件 PDF 会被清晰标注为待确认。带 (路径, mtime) 内存缓存。
+    扫描件 PDF 会被清晰标注为待确认。带 (路径, 内容摘要) 内存缓存。
     """
-    cached = _cache_get(filepath)
+    key = _cache_key(filepath)
+    cached = _cache_get(key)
     if cached is not None:
         return cached
 
@@ -859,7 +908,7 @@ def extract_pdf_texts(filepath):
     else:
         result = _extract_pdf_text_inner(filepath)
 
-    _cache_put(filepath, result)
+    _cache_put(key, result)
     return result
 
 

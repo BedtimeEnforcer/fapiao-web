@@ -8,21 +8,9 @@
 <link rel="mask-icon" href="/static/assets/favicon.svg" color="#3B5BDB">
 <link rel="stylesheet" href="/static/css/theme.css?v=__ASSET_VERSION__">
 <link rel="stylesheet" href="/static/css/app.css?v=__ASSET_VERSION__">
-<!-- 外围特效层（v3）：背景光晕 / 漫游光斑 / 扫描带 / 粒子星野 / 工具条扫光。
-     放在 theme.css 与 app.css **之后**，保证能覆盖外壳容器定位。
-     只做装饰，不参与任何布局，不改动 app.js 依赖的任何 id / class。 -->
-<link rel="stylesheet" href="/static/css/fx.css?v=__ASSET_VERSION__">
+<link rel="stylesheet" href="/static/css/workbench.css?v=__ASSET_VERSION__">
 </head>
 <body>
-
-<!-- ══ 背景层（v3 特效）：全部 position:fixed / z-index:0 / pointer-events:none
-     规格与动画在 css/fx.css；内容层由 fx.css 把 .shell 抬到 z-index:1。
-     这一层里**不要**放任何需要点击或聚焦的元素。 ══ -->
-<div class="bg" aria-hidden="true"></div>
-<div class="orb o1" aria-hidden="true"></div>
-<div class="orb o2" aria-hidden="true"></div>
-<div class="orb o3" aria-hidden="true"></div>
-<canvas id="bgCanvas" aria-hidden="true"></canvas>
 
 <div class="shell">
 
@@ -38,9 +26,10 @@
       <div class="page-title">
         <span class="accent-bar"></span>
         <h2 id="pageTitle">发票工作台</h2>
-        <span class="sub" id="pageSub">投一次，在同一张列表上做完核对 / 重命名 / 合并</span>
+        <span class="sub" id="pageSub">核对抬头、整理票据、生成行程单</span>
       </div>
       <div class="topbar-actions">
+        <button type="button" id="wbHistory" class="btn" hidden aria-haspopup="dialog"></button>
         <!-- 库占用（v0.6）：文案形如「发票库 124 张 · 18 MB」，**点击进发票库**。
              数字来自 GET /api/vault/stats，页面初始化时拉一次、入库/删除后刷新；
              库为空写「发票库 空」，接口还没上线（404）写「发票库 不可用」——
@@ -95,92 +84,49 @@
                      由用户在那里勾完再点「导入到工作台 (N)」。库为空时也照样切过去
                      —— 那边有「工作台上跑完一批发票，它们会自动进这里」的空态说明。 -->
                 <button class="btn" id="wbVaultImport">从发票库导入</button>
-                <button class="btn btn-ghost" id="wbClear">清空</button>
+                <button class="btn btn-ghost" id="wbClear" title="仅清空当前列表，发票库和原件保留">清空工作台</button>
               </div>
             </div>
 
-            <!-- KPI 条：**常驻**（无数据时也显示 0 张 / ￥0.00 / 通过 0 / 待确认 0）-->
-            <div class="wb-kpis" id="wbKpis"></div>
-
-            <!-- 无数据时的空状态：投放条 + 三张信息卡（仪表盘式，不撑满全屏、不留死表头）-->
+            <div class="wb-kpis" id="wbKpis" hidden></div>
             <div class="wb-empty" id="wbEmpty">
               <div class="we-hero" id="weHero">
-                <div class="we-icon">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-                       stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 16V4"/><path d="M7 9l5-5 5 5"/>
-                    <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
-                  </svg>
-                </div>
+                <svg class="we-receipt" width="108" height="88" viewBox="0 0 108 88" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+                  <path d="M20 28 67 14 84 68 37 82Z" fill="currentColor" opacity=".14"/>
+                  <path d="M31 11H81V75L74 70 68 75 62 70 56 75 50 70 44 75 37 70 31 75Z" fill="var(--bg-1)"/>
+                  <path d="M42 24H69M42 32H61M42 42H69M42 55H51"/>
+                  <circle cx="77" cy="60" r="16" fill="var(--acc)" stroke="var(--acc)"/>
+                  <path d="m70 60 5 5 9-10" stroke="var(--bg-1)" stroke-width="3"/>
+                </svg>
                 <div class="we-hero-text">
-                  <h3>把发票拖到这里，或点击选择</h3>
-                  <p>支持 PDF / OFD · 可多选 · 也可直接选整个文件夹</p>
+                  <h3>拖入发票，开始整理</h3>
+                  <p>支持 PDF 和 OFD，可一次添加多张。导入后自动保存副本到本机发票库。</p>
                 </div>
                 <div class="dz-actions">
                   <button class="btn btn-primary" id="wePickFiles">选择文件</button>
                   <button class="btn" id="wePickFolder">选择文件夹</button>
                 </div>
               </div>
-
-              <div class="we-cards">
-                <section class="we-card">
-                  <h4>支持的票种</h4>
-                  <ul class="we-list">
-                    <li class="we-gl-row"><span class="we-gl">交通费</span></li>
-                    <li class="we-sub"><span class="kdot" data-cat="train"></span><span class="we-kind">火车票</span><span class="we-desc">铁路电子客票</span></li>
-                    <li class="we-sub"><span class="kdot" data-cat="air"></span><span class="we-kind">机票</span><span class="we-desc">航空客运电子发票</span></li>
-                    <li class="we-sub"><span class="kdot" data-cat="taxi"></span><span class="we-kind">客运服务</span><span class="we-desc">出租车 / 网约车 / 客车 / 大巴</span></li>
-                    <li><span class="kdot" data-cat="hotel"></span><span class="we-kind">住宿票</span><span class="we-desc">酒店 / 住宿增值税发票</span></li>
-                    <li><span class="kdot" data-cat="food"></span><span class="we-kind">餐饮票</span><span class="we-desc">餐饮服务 / 餐费发票</span></li>
-                    <li><span class="kdot" data-cat="other"></span><span class="we-kind">其他</span><span class="we-desc">办公 / 其他普通发票</span></li>
-                    <li><span class="kdot" data-cat="noninvoice"></span><span class="we-kind">非电子发票</span><span class="we-desc">行程单 / 报销单据，不计入合计</span></li>
-                  </ul>
-                </section>
-
-                <section class="we-card">
-                  <h4>三步出结果</h4>
-                  <ol class="we-steps">
-                    <li><span class="we-step-n">1</span><span class="we-step-t">投放发票</span><span class="we-step-d">拖入，或选择文件 / 文件夹</span></li>
-                    <li><span class="we-step-n">2</span><span class="we-step-t">核对 · 重命名</span><span class="we-step-d">在同一张列表上完成，异常会标出</span></li>
-                    <li><span class="we-step-n">3</span><span class="we-step-t">生成行程单 / 合并 PDF</span><span class="we-step-d">一键导出到指定目录</span></li>
-                  </ol>
-                </section>
-
-                <!-- v0.6：发票库已上线 —— 去掉「即将上线」徽标，整张卡可点进发票库。
-                     用 role=button + tabindex=0 而**不是**真 button 元素：卡里有一个
-                     ul 列表，套进 button 是非法嵌套（浏览器会把它拆开）。
-                     Enter/Space 与 :focus-visible 的接线在 bindWorkbench() 里。 -->
-                <section class="we-card we-card-link" id="weVaultCard" role="button" tabindex="0"
-                         aria-label="打开发票库">
-                  <h4>发票库</h4>
-                  <p class="we-note">历史发票自动留存，按票种归类，可检索、可删除。</p>
-                  <ul class="we-list plain">
-                    <li><span class="we-kind">自动留存</span><span class="we-desc">处理过的发票不再丢失</span></li>
-                    <li><span class="we-kind">按票种归类</span><span class="we-desc">火车 / 住宿 / 机票一目了然</span></li>
-                    <li><span class="we-kind">检索与删除</span><span class="we-desc">按日期 / 销售方 / 金额查找</span></li>
-                  </ul>
-                </section>
-              </div>
-
-              <div class="we-foot">
-                <span class="we-foot-icon">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-                       stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 2v2"/><path d="M5 8H3"/><path d="M21 8h-2"/>
-                    <path d="M12 7a5 5 0 0 1 3 9v2H9v-2a5 5 0 0 1 3-9z"/>
+              <div class="we-links">
+                <button type="button" class="we-library" id="weVaultCard">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 6h7l2 2h9v12H3zM7 13h10M7 16h6"/>
                   </svg>
-                </span>
-                <span class="we-foot-t">小贴士</span>
-                <span class="we-foot-d">同一次报销的发票可以一起投放 —— 工作台会自动解析、去重与归类；解析存疑的行会标出来提醒你核对。</span>
+                  <span><b>从发票库导入</b><small id="wbLibraryInfo">查找以前保存的发票</small></span>
+                  <span aria-hidden="true">→</span>
+                </button>
+                <details class="we-types">
+                  <summary>支持哪些票据？</summary>
+                  <p>火车票、机票、客运服务、住宿、餐饮和其他普通发票。行程单等辅助材料不计入发票合计。</p>
+                </details>
               </div>
-
               <!-- 首次运行提示条：**只在空状态里**。有数据时整块 #wbEmpty 被
                    app.js 隐藏（el.wbEmpty.hidden = has），所以它不会占表格的
                    行高 —— 工作台那条「一屏 ≥25 行」的断言不受影响。
                    默认 hidden，由 JS 按「抬头是否填过」决定是否露出来。 -->
               <div class="se-banner" id="seBanner" hidden>
-                <span class="se-banner-t">先填一次报销抬头</span>
-                <span class="se-banner-d">核对这一步要拿它比对购买方名称与税号；填了就记住，以后不用再填。</span>
+                <span class="se-banner-t">设置报销抬头</span>
+                <span class="se-banner-d">填入单位名称或税号，下次可以直接核对。</span>
                 <button class="btn btn-ghost" id="seBannerClose">知道了</button>
                 <button class="btn" id="seBannerGo">去设置</button>
               </div>
@@ -213,7 +159,7 @@
                      stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>
                 </svg>
-                <input type="text" id="wbSearch" placeholder="模糊搜索"
+                <input type="text" id="wbSearch" placeholder="搜索文件、商户" aria-label="搜索票据信息"
                        title="模糊搜索：文件名 / 销售方 / 购买方 / 金额 / 日期 / 车次 / 车站 / 乘客 / 酒店名 等全部已解析字段">
               </div>
               <button class="btn btn-ghost" id="wbReset" title="重置全部筛选">重置</button>
@@ -228,12 +174,12 @@
                     <th class="col-dot"></th>
                     <th data-sort="filename" class="sortable col-fname">文件名</th>
                     <th class="col-type">发票类型</th>
-                    <th data-sort="date" class="sortable col-date">日期</th>
+                    <th data-sort="date" class="sortable col-date">开票日期</th>
                     <th data-sort="seller" class="sortable col-seller">销售方</th>
                     <th data-sort="travel_date" class="sortable col-travel-date">乘车日期时间</th>
                     <th data-sort="amount" class="sortable col-amount">金额</th>
                     <th data-sort="parse_status" class="sortable col-check">解析状态</th>
-                    <th class="col-info">信息完整度</th>
+                    <th class="col-info">行程信息</th>
                     <th class="col-detail-toggle"><button type="button" class="icon-btn" id="wbDetailToggle"
                         title="折叠详情页" aria-label="折叠详情页" aria-controls="detailPanel" aria-expanded="true">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -669,6 +615,8 @@
 
       <!-- ══ 右侧详情侧栏（工作台专属，默认 260px，可折叠）══ -->
       <aside class="detail" id="detailPanel" hidden>
+        <div id="wbResize" role="separator" tabindex="0" aria-orientation="vertical"
+             aria-label="调整详情宽度" title="拖动调整宽度，双击恢复默认"></div>
         <div class="detail-head">
           <span class="dt-title" id="detailTitle">详情</span>
           <button class="icon-btn" id="detailToggle" title="折叠详情侧栏">
@@ -709,7 +657,7 @@
           <button type="button" class="wb-toggle" id="wbTglDedup" data-act="dedup"
                   aria-pressed="false" title="同票只保留代表件，其余标记为跳过（第 1 步）">查重</button>
           <button type="button" class="wb-toggle" id="wbTglCheck" data-act="check"
-                  aria-pressed="true" title="用左侧预设的抬头 / 税号比对购买方（第 2 步）">核对抬头</button>
+                  aria-pressed="true" title="用设置中的抬头或税号核对购买方（第 2 步）">核对抬头</button>
           <button type="button" class="wb-toggle" id="wbTglRename" data-act="rename"
                   aria-pressed="false" title="按票面内容生成新文件名（第 3 步）">重命名</button>
           <button type="button" class="wb-toggle" id="wbTglMerge" data-act="merge"
@@ -718,7 +666,7 @@
 
         <div class="wb-runbox" id="wbRunbox">
           <div class="action-info" id="wbActionInfo">已选 0 张 · 合计 ￥0.00</div>
-          <div class="action-info wb-runnote" id="wbRunNote"></div>
+          <button class="action-info wb-runnote" id="wbRunNote" type="button" title="查看执行设置"></button>
           <div class="wb-runbtns">
             <button class="btn btn-action" id="wbRunBtn">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
@@ -797,6 +745,15 @@
   </div>
 </div>
 
+<dialog id="wbRecords" aria-labelledby="wbRecordsTitle">
+  <div class="records-head">
+    <h3 id="wbRecordsTitle">本次使用记录</h3>
+    <form method="dialog"><button class="btn" autofocus>关闭</button></form>
+  </div>
+  <p class="muted">这里保留当前页面最近 20 次操作。刷新页面会清空列表，已生成的文件仍在本机。</p>
+  <div id="wbRecordList"></div>
+</dialog>
+
 <!-- 轻提示 -->
 <div class="toast-wrap" id="toastWrap"></div>
 
@@ -807,8 +764,5 @@
 <script src="/static/js/workbench.js?v=__ASSET_VERSION__"></script>
 <!-- 发票库视图依赖 app.js 的通用状态与工具；主界面在 DOMContentLoaded 时统一接线。 -->
 <script src="/static/js/vault.js?v=__ASSET_VERSION__"></script>
-<!-- 粒子星野（#bgCanvas）。零依赖、独立文件，放在 app.js 之后：
-     它与 app.js 无任何依赖关系，挂最后可以让主逻辑先跑完。 -->
-<script src="/static/js/fx.js?v=__ASSET_VERSION__"></script>
 </body>
 </html>

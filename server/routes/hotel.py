@@ -22,6 +22,8 @@ from . import preview                           # noqa: E402  预览目录 / 工
 from core import hotel as core_hotel            # noqa: E402
 from core.hotel_html import build_hotel_html    # noqa: E402
 
+from core import output_names, pdf_merge
+
 router = APIRouter()
 
 OUT_NAME = "住宿行程单"
@@ -111,7 +113,9 @@ async def run(payload: dict):
     # 住宿行程单生成到「预览目录」：浏览器直接看，点「保存到本地」才落桌面
     preview_dir = preview.new_run_dir("hotel")
     try:
-        artifact = build_hotel_html(res["records"], preview_dir)
+        artifact = build_hotel_html(
+            res["records"], preview_dir,
+            filename=output_names.itinerary(res["records"], "hotel") + ".html")
         kind = "html"
     except Exception as e:
         try:
@@ -130,22 +134,18 @@ async def run(payload: dict):
 
     # 可选：合并原始票据（真正要落盘的产物）
     merged_path = ""
+    merge_errors = []
     if p.get("merge"):
         try:
-            os.makedirs(out_dir, exist_ok=True)
-            from pypdf import PdfWriter
-            mp = os.path.join(out_dir, "住宿发票_合并.pdf")
-            w = PdfWriter()
-            for rec in res["records"]:
-                fp = rec.get("filepath")
-                if fp and os.path.exists(fp):
-                    w.append(fp)
-            if len(w.pages) > 0:
-                with open(mp, "wb") as f:
-                    w.write(f)
-                merged_path = mp
-        except Exception:
-            pass
+            merged, error = pdf_merge.merge_into(
+                [item["filepath"] for item in res["records"]], out_dir, label="住宿发票")
+            if merged:
+                merged_path = merged["merged_path"]
+                merge_errors = merged["failed_files"]
+            else:
+                merge_errors.append({"reason": error})
+        except Exception as exc:
+            merge_errors.append({"reason": str(exc)})
 
     return {
         "ok": True,
@@ -153,6 +153,7 @@ async def run(payload: dict):
         "filename": os.path.basename(artifact),
         "kind": kind,
         "merged_path": merged_path,
+        "merge_errors": merge_errors,
         "out_dir": out_dir,
         "count": len(res["records"]),
         "total_amount": round(res["total_amount"], 2),

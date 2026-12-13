@@ -134,6 +134,9 @@ def file(id: int = 0):
     path = item.get("stored_path") or ""
     if not os.path.isfile(path):
         return _err("库内副本文件缺失（可能已被手工删除）", 404)
+    if not (_vault.copy_matches(path, item["md5"]) and
+            _vault.registered_copy_matches(path, item["md5"])):
+        return _err("库内副本与记录不符，已停止预览，请保留原件并检查发票库", 409)
     ext = os.path.splitext(path)[1].lower()
     return FileResponse(path,
                         media_type=_MEDIA.get(ext, "application/octet-stream"),

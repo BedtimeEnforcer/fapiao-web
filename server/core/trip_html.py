@@ -37,9 +37,7 @@ __all__ = [
     "TRIP_FILENAME",
 ]
 
-#: 文件名固定 —— **不带 (1)(2) 后缀**（要求逐字：文件名固定为「行程汇总单.html」）。
-#: `trainmap_html` / `hotel_html` 用的是 `_unique_path`（同名自动加序号），
-#: 这里刻意不用：预览目录每次都是新的 `trip_<时间戳>` 子目录，本来也不会撞名。
+#: 直接调用渲染器时的默认名称。工作台会传入含行程月份、票种和张数的名称。
 TRIP_FILENAME = "行程汇总单.html"
 
 _esc = R.esc
@@ -1321,12 +1319,7 @@ def render_trip_html(payload, geojson, echarts_js, *,
 def build_trip_payload_html(payload, output_folder, *,
                             include_map=True, include_charts=True,
                             filename=None, footer_left="", footer_right=""):
-    """把 payload 落盘为单文件 HTML，返回**固定文件名**的完整路径。
-
-    ⚠️ 这里**不用** `trainmap_html._unique_path` —— 要求文件名固定为
-    「行程汇总单.html」，不得出现 `(1)(2)` 后缀。预览目录是
-    `preview.new_run_dir("trip")` 新建的 `trip_<时间戳>` 子目录，本来就不会撞名。
-    """
+    """生成单文件 HTML。调用方为每次生成分配独立预览目录，另存时处理重名。"""
     draw_map = bool(include_map and payload.get("includeMap"))
     draw_charts = bool(include_charts and payload["transit"]["linked"])
     geojson = TH.build_geojson() if draw_map else None

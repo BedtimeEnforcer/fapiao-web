@@ -24,6 +24,8 @@ from . import preview                           # noqa: E402  预览目录 / 工
 from core import train as core_train            # noqa: E402
 from core.trainmap_html import build_trainmap_html  # noqa: E402
 
+from core import output_names, pdf_merge
+
 router = APIRouter()
 
 #: 输出子目录名
@@ -213,7 +215,7 @@ async def run(payload: dict):
     tripped = _apply_trip_overrides(res["invoices"], p.get("trip_overrides") or {})
 
     include_map = bool(p.get("include_map", True))
-    save_name = f"火车票行程单{'' if include_map else '_轻量'}.html"
+    save_name = output_names.itinerary(res["invoices"], "train", light=not include_map) + ".html"
 
     # 行程单生成到「预览目录」：浏览器新标签页直接看，点「保存到本地」才落到桌面。
     # 每次运行都是新的子目录，既不互相覆盖，也不往桌面堆文件。
@@ -241,22 +243,18 @@ async def run(payload: dict):
 
     # 可选：把原始票据合并成一个 PDF（报销时一并提交；这才是真正要落盘的产物）
     merged_path = ""
+    merge_errors = []
     if p.get("merge"):
         try:
-            os.makedirs(out_dir, exist_ok=True)
-            from pypdf import PdfWriter
-            mp = os.path.join(out_dir, "火车票行程报销_合并发票.pdf")
-            w = PdfWriter()
-            for inv in res["invoices"]:
-                fp = inv.get("filepath")
-                if fp and os.path.exists(fp):
-                    w.append(fp)
-            if len(w.pages) > 0:
-                with open(mp, "wb") as f:
-                    w.write(f)
-                merged_path = mp
-        except Exception:
-            pass  # 合并是附加产物，失败不影响行程单
+            merged, error = pdf_merge.merge_into(
+                [item["filepath"] for item in res["invoices"]], out_dir, label="火车票")
+            if merged:
+                merged_path = merged["merged_path"]
+                merge_errors = merged["failed_files"]
+            else:
+                merge_errors.append({"reason": error})
+        except Exception as exc:
+            merge_errors.append({"reason": str(exc)})
 
     return {
         "ok": True,
@@ -264,6 +262,7 @@ async def run(payload: dict):
         "filename": os.path.basename(artifact),
         "kind": kind,
         "merged_path": merged_path,
+        "merge_errors": merge_errors,
         "out_dir": out_dir,
         "count": len(res["invoices"]),
         "total_amount": round(res["total_amount"], 2),

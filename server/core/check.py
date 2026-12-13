@@ -13,8 +13,9 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
 
 from .config import FONT_NAME
+from . import output_names
 from .parse import (_normalize_company_name, _normalize_tax_id, _unique_path,
-                    extract_invoice_fields, extract_pdf_texts)
+                    extract_invoice_fields, extract_pdf_texts, invoice_exclusion)
 
 def check_invoices(file_paths, expected_name, expected_tax_id, progress_cb=None):
     if not expected_name and not expected_tax_id:
@@ -25,13 +26,9 @@ def check_invoices(file_paths, expected_name, expected_tax_id, progress_cb=None)
         if progress_cb:
             progress_cb(i + 1, len(file_paths), f"检查: {os.path.basename(fp)[:30]}...")
         raw_text, read_error = extract_pdf_texts(fp)
-        if read_error:
-            failed_files.append({"filename": os.path.basename(fp), "reason": read_error})
-            results.append(dict(
-                filename=os.path.basename(fp), buyer_name='', tax_id='', amount=0,
-                seller_name='', invoice_date='', invoice_no='', name_ok=False, tax_ok=False,
-                passed=False, needs_review=True, review_reason=read_error,
-            ))
+        reason = read_error or invoice_exclusion(raw_text, fp)
+        if reason:
+            failed_files.append({"filename": os.path.basename(fp), "reason": reason})
             continue
         info = extract_invoice_fields(raw_text)
         # 铁路电子客票的购买方税号：票面印着「购买方名称:… 统一社会信用代码:…」，
@@ -61,7 +58,7 @@ def check_invoices(file_paths, expected_name, expected_tax_id, progress_cb=None)
             review_fields.append("税号未识别")
 
         results.append(dict(
-            filename=os.path.basename(fp), buyer_name=info['buyer_name'],
+            filepath=fp, filename=os.path.basename(fp), buyer_name=info['buyer_name'],
             tax_id=info['tax_id'], amount=info['amount'],
             seller_name=info['seller_name'], invoice_date=info['invoice_date'],
             invoice_no=info.get('invoice_no', ''), tax_rate=info.get('tax_rate', ''),
@@ -69,6 +66,8 @@ def check_invoices(file_paths, expected_name, expected_tax_id, progress_cb=None)
             needs_review=bool(review_fields), review_reason="；".join(review_fields),
         ))
 
+    if not results:
+        return None, "没有可核对的发票，请检查文件类型和票面文字"
     passed = sum(1 for r in results if r['passed'])
     failed = len(results) - passed
     return dict(results=results, total=len(results), passed=passed, failed=failed,
@@ -78,7 +77,7 @@ def check_invoices(file_paths, expected_name, expected_tax_id, progress_cb=None)
 
 
 def build_check_report_pdf(results, expected_name, expected_tax_id, total, passed, failed, output_folder):
-    out = _unique_path(os.path.join(output_folder, "发票核对报告.pdf"))
+    out = _unique_path(os.path.join(output_folder, output_names.report("核对报告", total) + ".pdf"))
     doc = SimpleDocTemplate(out, pagesize=A4, topMargin=1.0 * cm, bottomMargin=1.2 * cm)
     elements, styles = [], getSampleStyleSheet()
 

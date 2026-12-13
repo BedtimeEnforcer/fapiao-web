@@ -23,6 +23,8 @@ from . import preview                       # noqa: E402  预览目录 / 工具�
 from core import check as core_check        # noqa: E402
 from core.check_html import build_check_html  # noqa: E402
 
+from core import output_names
+
 router = APIRouter()
 
 OUT_NAME = "发票核对"
@@ -78,8 +80,8 @@ async def run(payload: dict):
 
     rows = []
     for i, r in enumerate(res["results"]):
-        # core 的 results 与入参 paths 一一对应；带上 path 后才能「再次核对」而不丢路径。
-        fp = paths[i] if i < len(paths) else ""
+        # 过滤材料后结果下标与原始选择不再对应。
+        fp = r["filepath"]
         rows.append({
             "id": i,
             "path": fp,
@@ -103,7 +105,8 @@ async def run(payload: dict):
     try:
         preview_dir = preview.new_run_dir("check")
         html_path = build_check_html(res["results"], preview_dir,
-                                     expected_name=exp_name, expected_tax_id=exp_tax)
+                                     expected_name=exp_name, expected_tax_id=exp_tax,
+                                     filename=output_names.report("核对结果", res["total"]) + ".html")
         preview.decorate(html_path, label="发票核对结果", out_sub=OUT_NAME)
         preview_url = preview.preview_url(html_path)
         html_name = os.path.basename(html_path)

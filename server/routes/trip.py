@@ -5,13 +5,7 @@ r"""routes/trip.py — POST /api/trip/run：「行程汇总单」预览生成入
   * 路径规整 / 目录展开 / 默认输出目录 → 交给 `_shared`；
   * 行程判定、聚合、HTML 渲染 → 一律调 `core.trip*`，此处不复现任何算法。
 
-与既有行程单的两处**刻意不同**（都是用户点名的口径）：
-
-1. **产物文件名固定**为「行程汇总单.html」，**不得**带 `(1)(2)` 后缀。
-   所以这里不用 `trainmap_html._unique_path`，而是直接写进
-   `preview.new_run_dir("trip")` 每次新建的时间戳子目录（本来就不会撞名）。
-2. **不预先创建 `out_dir`**：目录只在用户点「保存到本地」时才落盘
-   （与 `/api/train/run` 注释同一条规矩）。
+名称按实际行程日期与票种生成，输出目录只在保存时创建。
 """
 from __future__ import annotations
 
@@ -38,7 +32,8 @@ from core import vault as core_vault  # noqa: E402
 
 from . import _shared                     # noqa: E402
 from . import preview                     # noqa: E402
-from .pool import _scan_cache_get         # noqa: E402
+from .pool import _scan_cache_get, changed_input
+from core import output_names         # noqa: E402
 
 router = APIRouter()
 
@@ -62,7 +57,19 @@ async def run(payload: dict):
     include_map = bool(p.get("include_map", True))
     include_charts = bool(p.get("include_charts", True))
 
-    scan, _ = _scan_cache_get(str(p.get("scan_id") or ""))
+    scan_id = str(p.get("scan_id") or "")
+    scan, error = _scan_cache_get(scan_id)
+    if scan_id and not scan:
+        return JSONResponse({"ok": False, "error": error}, status_code=410)
+    if scan:
+        wanted = set(p.get("paths") or [])
+        if wanted != set(paths) or not wanted.issubset(scan["paths_set"]):
+            return JSONResponse({"ok": False, "error": "所选文件已变动，请重新导入"}, status_code=409)
+        for row in scan["rows"]:
+            if row["path"] in wanted:
+                reason = changed_input(row)
+                if reason:
+                    return JSONResponse({"ok": False, "error": reason}, status_code=409)
     parsed = {row["path"]: row["_meta"] for row in (scan or {}).get("rows", [])
               if row.get("_meta") and not row.get("discarded")}
     invoices, skipped = core_trip_summary.collect_invoices(
@@ -90,11 +97,12 @@ async def run(payload: dict):
 
     # 产物写进「预览目录」：浏览器新标签页直接看，点「保存到本地」才落到桌面。
     preview_dir = preview.new_run_dir("trip")
+    name = output_names.itinerary(invoices)
     try:
         artifact = core_trip_html.build_trip_payload_html(
             payload_data, preview_dir,
             include_map=include_map, include_charts=include_charts,
-            filename=core_trip_html.TRIP_FILENAME)
+            filename=name + ".html")
         kind = "html"
     except Exception as e:
         # 降级：单类输入退到既有 PDF 生成器（浏览器同样能直接打开）。
@@ -107,7 +115,8 @@ async def run(payload: dict):
             elif (link_n or payload_data["transit"]["unlinked"]) and not payload_data["stay"]:
                 artifact = core_train.build_train_itinerary_pdf(
                     invoices, round(totals["transitAmount"], 2), 0.0, 0.0,
-                    round(totals["transitAmount"], 2), preview_dir, include_map=False)
+                    round(totals["transitAmount"], 2), preview_dir, include_map=False,
+                    output_name=name)
             else:
                 raise RuntimeError("交通与住宿混合输入暂无 PDF 降级版式")
         except Exception as e2:

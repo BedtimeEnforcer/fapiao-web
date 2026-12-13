@@ -82,13 +82,15 @@ def new_run_dir(module: str) -> str:
     """为一次生成分配新的预览子目录（`<模块>_<时间戳>`）。"""
     ensure_dir()
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    d = os.path.join(PREVIEW_DIR, f"{module}_{stamp}")
-    n = 1
-    while os.path.isdir(d):                       # 同一秒内多次生成也不冲突
-        d = os.path.join(PREVIEW_DIR, f"{module}_{stamp}_{n}")
-        n += 1
-    os.makedirs(d, exist_ok=True)
-    return d
+    n = 0
+    while True:
+        suffix = f"_{n}" if n else ""
+        directory = os.path.join(PREVIEW_DIR, f"{module}_{stamp}{suffix}")
+        try:
+            os.mkdir(directory)
+            return directory
+        except FileExistsError:
+            n += 1
 
 
 def preview_url(path: str) -> str:
@@ -162,6 +164,12 @@ _BAR = r"""
   var btn = document.getElementById('__wb_save');
   var prt = document.getElementById('__wb_print');
   var msg = document.getElementById('__wb_msg');
+  // 打印为 PDF 时浏览器通常以文档标题作为建议文件名。
+  var title = document.title;
+  window.addEventListener('beforeprint', function () {
+    document.title = NAME.split('/').pop().replace(/\.html$/i, '');
+  });
+  window.addEventListener('afterprint', function () { document.title = title; });
   if (prt) prt.onclick = function () { window.print(); };
   if (!btn) return;
   btn.onclick = function () {
@@ -258,7 +266,14 @@ async def save(payload: dict):
 
     dst = _unique_dest(os.path.join(out_dir, os.path.basename(src)))
     try:
-        shutil.copyfile(src, dst)
+        with open(src, "rb") as source, open(dst, "xb") as target:
+            try:
+                shutil.copyfileobj(source, target)
+                target.flush()
+            except OSError:
+                target.close()
+                os.remove(dst)
+                raise
     except OSError as e:
         return JSONResponse({"ok": False, "error": f"保存失败：{e}"}, status_code=500)
 

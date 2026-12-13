@@ -136,7 +136,7 @@ html[data-theme="dark"] {
   /* ── 文本三阶：带蓝调的冷白，不是纯白（trainmap_html.py:78-80）── */
   --text:    #E9EFFA;
   --text-2:  #93A4C4;
-  --text-3:  #5C6E8F;
+  --text-3:  #97A9C6;
   --text-dim:   var(--text-2);     /* 行程单页的叫法，做别名 */
   --text-faint: var(--text-3);
 
@@ -152,7 +152,7 @@ html[data-theme="dark"] {
   /* ── 语义色（发光版：比原来那套更亮，配深蓝底才有自发光感）
         report_html.py:189 / check_html.py:136 ────────────────── */
   --ok:   #34D399;
-  --warn: #D98A2B;   /* 唯一的暖色保留：异常 / 待核对的语义警告色，不是装饰色 */
+  --warn: #F4AE52;   /* 唯一的暖色保留：异常 / 待核对的语义警告色，不是装饰色 */
   --err:  #F87171;
   --info: #22D3EE;
 
@@ -208,7 +208,7 @@ html[data-theme="light"] {
 
   --text:    #1F1B16;   /* 暖近黑，不是 #000 */
   --text-2:  #5B5348;
-  --text-3:  #8A8175;
+  --text-3:  #71675B;
   --text-dim:   var(--text-2);
   --text-faint: var(--text-3);
 

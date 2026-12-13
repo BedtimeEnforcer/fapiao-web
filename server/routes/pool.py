@@ -53,6 +53,7 @@ from core.parse import (  # noqa: E402
     file_md5,
     find_star_item,
     has_broken_rail_pdf_text,
+    invoice_exclusion,
     ofd_display_fields,
 )
 from core.rename import get_invoice_type_label, mid_class  # noqa: E402
@@ -173,9 +174,14 @@ def _pool_row(fp: str, idx: int, expected_name: str, expected_tax_id: str,
     结果同时喂给核对列与票种标签兜底。
 
     2026-10-12（第 7 轮 ④）：`meta` 非空 = 调用方已经把这张票的解析结果**从发票库
-    缓存里**取出来了（`vault.cached_meta_map`），此时**不再调 facets 解析**。
+    缓存里**取出来了。分类规则变化时复核旧结果。
     形状必须与 `facets.extract_invoice_meta` 的返回逐键相同，否则宁可传 None。
     """
+    # 旧缓存可能把审核单/发货明细当成有金额的发票。重新导入时先按新规则判别。
+    if meta and meta.get("document_rules") != facets.DOCUMENT_RULES_VERSION:
+        raw = meta.get("__raw__")
+        if not raw or invoice_exclusion(raw, fp) or meta.get("kind") in ("noninvoice", "unknown"):
+            meta = journey_info.apply_saved_values(facets.extract_invoice_meta(fp), meta)
     if meta and meta.get("kind") == "vat" and fp.lower().endswith(".pdf"):
         cached_raw = meta.get("__raw__") or ""
         raw = cached_raw
@@ -195,22 +201,18 @@ def _pool_row(fp: str, idx: int, expected_name: str, expected_tax_id: str,
     #    只省掉 facets 是不够的：`extract_pdf_texts`（pdfplumber 抽文字，最贵的一趟）
     #    原来照样跑。所以 `vault` 里那份解析结果额外带了 `__raw__` / `__info__`，
     #    命中时**一个字节都不读盘**，结果与重新解析逐字相同。
-    c_raw = m.get("__raw__") if isinstance(m, dict) else None
-    if isinstance(c_raw, str) and c_raw:
-        raw, _err = c_raw, None
-        c_info = m.get("__info__")
-        info = c_info if isinstance(c_info, dict) and c_info else extract_invoice_fields(
-            raw, source='ofd' if fp.lower().endswith('.ofd') else '')
-    else:
-        raw, _err = extract_pdf_texts(fp)      # 文本走 _text_cache，不会重复读盘
-        # ⚠️ 只算一次：核对面 + 标签兜底共用（extra_meta 传了 info 就走 info 的键）
-        info = extract_invoice_fields(raw or "", source='ofd' if fp.lower().endswith('.ofd') else '')
-    if fp.lower().endswith('.ofd'):
+    excluded = m.get("kind") in ("noninvoice", "unknown")
+    is_ofd = fp.lower().endswith(".ofd")
+    raw = (None if is_ofd else m.get("__raw__")) or extract_pdf_texts(fp)[0] or ""
+    if excluded:
+        info = {}
+    elif is_ofd:
         # 旧库的 __raw__/__info__ 可能来自旧解析器；只读复核，不修改原件或缓存。
-        raw, _err = extract_pdf_texts(fp)
         info = extract_invoice_fields(raw or '', source='ofd')
         m = dict(m)
         m.update(ofd_display_fields(fp))
+    else:
+        info = m.get("__info__") or extract_invoice_fields(raw)
     # ① 铁路电子客票的购买方税号：票面印着「购买方名称:… 统一社会信用代码:…」，
     #    但通用增值税解析器按第③条「票面只有一个税号 ⇒ 归销售方」处理（对代开机票
     #    是对的），于是 46 张火车票的核对列从「通过」掉成「待确认（税号未识别）」。
@@ -231,7 +233,7 @@ def _pool_row(fp: str, idx: int, expected_name: str, expected_tax_id: str,
 
     # 票种标签**只算一次**：下面的 `label` 与新的 `mid`（品名中类）共用这一个结果，
     # 避免为了 mid 再跑一遍 get_invoice_type_label 里的星号正则。
-    inv_label = (get_invoice_type_label(
+    inv_label = m["type"] if excluded else (get_invoice_type_label(
         raw or "", {"seller_name": info.get("seller_name") or m.get("seller", "")})
         or m.get("type", "未知"))
 
@@ -260,7 +262,7 @@ def _pool_row(fp: str, idx: int, expected_name: str, expected_tax_id: str,
         # 由前端显示。`None` = 这个 label 是票种/费用名（住宿票 / 火车票 / 快递费…），
         # 第一层已经说清楚了，前端继续显示 label 本身。
         # `label` **原样保留** —— 向后兼容 + 可回滚 + chip 的 title 还要用它。
-        "mid": mid_class(inv_label),
+        "mid": None if excluded else mid_class(inv_label),
         # ── 通用列 ──
         "amount": float(m.get("amount", 0.0) or 0.0),
         "date": m.get("date", "") or "",
@@ -275,16 +277,9 @@ def _pool_row(fp: str, idx: int, expected_name: str, expected_tax_id: str,
         "journey_edited": bool(m.get("journey_edited")),
         # ── 附属材料（行程单挂到本张发票上；没有则为 None）──
         "attachment": None,
-        # ── 废弃标记：非电子发票匹配不上任何发票时为 True（仍留在列表里）──
-        #    与核对模块的 review/pass/fail 是两套语义，**不可混用**：
-        #    那三态描述「抬头税号对不对」，这个描述「这文件根本不是发票」。
-        "discarded": False,
-        # 废弃原因（前端按它出徽章文案）：
-        #   ''           未废弃
-        #   'noninvoice' 它不是发票（行程单 / 报销单据 / 报销辅助材料）—— scan() 里补齐
-        # 注：'dup_pdf' / 'dup_copy' 两个取值随「副本不再留在列表」一起取消了 ——
-        #     副本行现在整行不进列表，没有载体（见 _dedup_copies）。
-        "discard_reason": "",
+        # 材料和无法判定的文件保留预览，均不参与发票处理。
+        "discarded": excluded,
+        "discard_reason": m["kind"] if excluded else "",
         # ── 契约 1（2026-10-11 用户第②条）：票面文字层里**确实读不出来** ──
         #    判据严格按 `not invoice_no and not date`（号码与日期两个都空）。
         #    True 只说明「这张票的这两项没被识别出来」，**不等于**不是发票 ——
@@ -295,7 +290,8 @@ def _pool_row(fp: str, idx: int, expected_name: str, expected_tax_id: str,
         # 前端详情靠它显示「+N 副本」（长度就是 N）；将来排查「这份文件去哪了」也靠它。
         "dup_paths": [],
         # ── 核对 ──
-        "check": _check_status(raw, expected_name, expected_tax_id, info),
+        "check": ({"status": "unknown", "reason": "不参与发票核对"} if excluded else
+                  _check_status(raw, expected_name, expected_tax_id, info)),
         # ── 行程候选 ──
         "trip": _trip(m),
         # ── 详情侧栏 ──
@@ -337,7 +333,7 @@ def _pool_row(fp: str, idx: int, expected_name: str, expected_tax_id: str,
             "channel": m.get("channel", "") or "",
             # ── 废弃详情：与行上的字段同源，侧栏从 detail 读 ──
             #    （原来这里还有 'dup_of'，随「副本不进列表」一起删掉了 —— 没有载体）
-            "discard_reason": "",
+            "discard_reason": m["kind"] if excluded else "",
         },
         # ── 内部字段（下划线开头：前端不消费，scan_id 缓存存取用）──
         #    ⚠️ 里存的是**票面原文**，让「点一次干完」的重命名阶段不必重新读盘，
@@ -391,27 +387,12 @@ def _row_ext(row: dict) -> str:
 
 
 def _copy_key(row: dict):
-    """同票归并键：``('NO', 发票号码)``；发票号码为空时回退 ``('STEM', 主干名, 金额)``。
-
-    ⛔ 键里必须含**发票号码**：只按金额或只按文件名归并，会把不同的发票并成一张
-       （同一趟出差两张金额相同的票太常见了）。
-    ⛔ **NO 分支不带金额**（2026-10-10 修正）：发票号码本身唯一，同一张票的 pdf / ofd /
-       xml 共用同一个号码才是常态。而且三种格式的解析金额**可能就是不一致的**
-       —— 那正是我们这两天在修的 OFD 解析老问题（见 19119ce）。带上金额的话，
-       恰恰会放过**最该废弃的那一份**（解析质量差的那份对不上金额 → 不归并 → 它活下来），
-       后果是同一张票 PDF 行 + OFD 行都进合计 → **同一张票被算两遍**。
-       实测：全样本里有 1 组三副本（ofd+pdf+xml）号码逐字相同、买卖方/日期/票种全同，
-       仅金额不一致，就是被这条规则漏掉的。
-    ✅ 「宁可漏并，不可误并」只适用于 **STEM 分支**：没有号码时，文件名主干完全可能
-       撞车（同名不同票），这时金额是唯一能佐证「是不是同一张」的信息，必须留着。
-       所以两个分支的取舍**刻意不同**，别把金额加回 NO 分支。
-    """
+    """同号跨格式可归并。没有号码时，只归并内容相同的副本。"""
     no = str(row.get("invoice_no") or "").strip()
     if no:
         return ("NO", no)
-    amount = round(float(row.get("amount") or 0.0), 2)
-    stem = os.path.splitext(os.path.basename(_row_path(row)))[0]
-    return ("STEM", stem.lower(), amount)
+    digest = row.get("_digest")
+    return ("MD5", digest) if digest else ("SOLO", _row_path(row))
 
 
 def _dedup_copies(rows: list, warnings: list | None = None) -> list:
@@ -541,17 +522,39 @@ _SCAN_CACHE = {}           # scan_id -> {"rows": [...], "created_at": float, "pa
 _SCAN_LOCK = threading.Lock()
 
 
-def _scan_cache_put(scan_id: str, rows: list, paths_set: frozenset) -> None:
+def _scan_cache_put(scan_id: str, rows: list, paths_set: frozenset, inputs: frozenset) -> None:
     """写入扫描快照；超上限时按 created_at 淘汰最旧的一份。"""
     with _SCAN_LOCK:
         now = time.time()
         # 先清过期项，再判上限 —— 否则 20 个死快照能把活快照挤掉
         for k in [k for k, v in _SCAN_CACHE.items() if now - v["created_at"] > _SCAN_TTL]:
             _SCAN_CACHE.pop(k, None)
-        _SCAN_CACHE[scan_id] = {"rows": rows, "created_at": now, "paths_set": paths_set}
+        _SCAN_CACHE[scan_id] = {"rows": rows, "created_at": now, "paths_set": paths_set, "inputs": inputs}
         while len(_SCAN_CACHE) > _SCAN_MAX:
             oldest = min(_SCAN_CACHE, key=lambda k: _SCAN_CACHE[k]["created_at"])
             _SCAN_CACHE.pop(oldest, None)
+
+
+def sync_renamed(scan: dict, renamed: list[dict]) -> None:
+    """只同步实际改名成功的行。原始输入清单继续用于保护隐藏副本和附件。"""
+    with _SCAN_LOCK:
+        for row in renamed:
+            if row.get("run_status") != "renamed" or row["path"] == row.get("original_path"):
+                continue
+            current = scan["rows"][row["id"]]
+            current.update(path=row["path"], filename=row["filename"])
+        scan["paths_set"] = frozenset(row["path"] for row in scan["rows"])
+
+
+def changed_input(row: dict) -> str:
+    """仅校验文件内容，不重新解析发票。"""
+    path = row["path"]
+    try:
+        if row.get("_digest") and file_md5(path) != row["_digest"]:
+            return f"{_shared.display_name(path)} 内容已变化，请重新导入后再处理"
+    except OSError:
+        return f"{_shared.display_name(path)} 已移动或无法读取，请重新导入"
+    return ""
 
 
 def _scan_cache_get(scan_id: str):
@@ -673,8 +676,19 @@ def scan(payload: dict):
             # index 从 1 开始；current 用 _shared.display_name 口径（剥上传前缀）
             prog.put(index=i + 1, total=len(paths), current=_shared.display_name(fp))
         try:
-            rows.append(_pool_row(fp, i, expected_name, expected_tax_id,
-                                  meta=cached_meta.get(fp)))
+            digest = file_md5(fp)
+            in_vault = bool(core_vault and core_vault.is_vault_copy(fp))
+            if in_vault and not core_vault.registered_copy_matches(fp, digest):
+                raise ValueError("库内副本与记录不符，请保留原件并检查发票库")
+            row = _pool_row(fp, i, expected_name, expected_tax_id, meta=cached_meta.get(fp))
+            row["_digest"] = digest
+            row["source_kind"] = ("vault" if in_vault else
+                                  "upload" if os.path.dirname(os.path.abspath(fp)) ==
+                                  os.path.abspath(_shared.UPLOAD_DIR) else "file")
+            reason = changed_input(row)
+            if reason:
+                raise ValueError(reason)
+            rows.append(row)
         except Exception as e:                       # 单张失败不拖垮整批
             errors.append({"filename": os.path.basename(fp), "reason": str(e)})
 
@@ -686,14 +700,9 @@ def scan(payload: dict):
     #    这一步必须在**全批行都建好之后**做 —— core.attach 要拿金额/文件名/日期
     #    跟其它记录比，单文件解析阶段（facets.extract_invoice_meta）看不到全局。
     #    挂上的进宿主发票（自己不占一行），挂不上的标 discarded=True 留在列表里。
+    # 已匹配的行程单在工作台沿用原摘要，但不能因移出列表而漏存原件。
+    materials = [r for r in rows if r.get("kind") == "noninvoice"]
     rows = core_attach.attach_noninvoices(rows)
-
-    # 废弃原因口径补齐：attach 只标 discarded=True，不写原因；而前端要按原因出徽章文案，
-    # 所以这里给它补上 'noninvoice'。（同票副本不在这里，它们整行不进列表。）
-    for r in rows:
-        if r.get("discarded") and not r.get("discard_reason"):
-            r["discard_reason"] = "noninvoice"
-            r["detail"]["discard_reason"] = "noninvoice"
 
     # ── 同票多副本去重（PDF / OFD）：保留代表件，副本行整行剔除 ──
     # ⚠️ 必须在 attach_noninvoices **之后**：那一步会剔除挂上的材料并重排 id，
@@ -703,7 +712,8 @@ def scan(payload: dict):
     # ── 第 7 轮 ④-A：导入了就进发票库（不再等「点开始」）──────────────
     #    ⚠️ 必须放在 `_dedup_copies` **之后**：同票副本已经不占行了，只把代表件
     #       灌进库 —— 同一张发票在库里存两份（PDF 一份、OFD 一份）纯属噪音。
-    vault_failed = _vault_ingest(rows, errors)
+    attached = [r for r in materials if not r.get("discarded")]
+    vault_failed = _vault_ingest(rows + attached, errors)
     if core_vault is not None:
         try:
             ids = core_vault.item_ids_for_paths(r["path"] for r in rows)
@@ -715,7 +725,7 @@ def scan(payload: dict):
     # ── 快照入缓存：/api/pool/run 靠它白名单校验 + 复用解析结果 ──
     scan_id = str(uuid.uuid4())
     paths_set = frozenset(r["path"] for r in rows)
-    _scan_cache_put(scan_id, rows, paths_set)
+    _scan_cache_put(scan_id, rows, paths_set, frozenset(paths))
 
     # ⛔ 响应里**不能**带下划线内部字段（`_raw` 是每张票的全文、`_info` 是解析结果）：
     #    实测 46 张火车票 130.5KB → 去掉后 65.6KB（`_raw` 单独就 26.8KB），
@@ -725,7 +735,10 @@ def scan(payload: dict):
         "ok": True,
         "scan_id": scan_id,
         "rows": [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows],
-        "count": len(rows),
+        "count": len(rows),  # 列表行数，兼容按下标选择的调用方
+        "invoice_count": sum(not r.get("discarded") for r in rows),
+        "material_count": len(materials),
+        "pending_count": sum(r.get("kind") == "unknown" for r in rows),
         "total_amount": round(sum(r["amount"] for r in rows), 2),
         "errors": errors,
         "vault_failed": vault_failed,
@@ -774,12 +787,11 @@ def _preview_allowed(path: str) -> bool:
     target = os.path.normcase(os.path.realpath(path))
     now = time.time()
     with _SCAN_LOCK:
-        return any(
-            now - scan["created_at"] <= _SCAN_TTL
-            and any(os.path.normcase(os.path.realpath(row.get("path") or "")) == target
-                    for row in scan["rows"])
-            for scan in _SCAN_CACHE.values()
-        )
+        matches = [row for scan in _SCAN_CACHE.values()
+                   if now - scan["created_at"] <= _SCAN_TTL
+                   for row in scan["rows"]
+                   if os.path.normcase(os.path.realpath(row.get("path") or "")) == target]
+    return any(not changed_input(row) for row in matches)
 
 
 @router.get("/thumb")

@@ -12,7 +12,7 @@ import os
 import re
 
 from .parse import (extract_pdf_texts, extract_invoice_fields, extract_invoice_no,
-                    extract_invoice_date, parse_trip_sheet, is_noninvoice,
+                    extract_invoice_date, parse_trip_sheet, invoice_exclusion, PENDING_DOCUMENT,
                     find_star_item, extract_old_guide_fields, _normalize_cjk)
 from .rename import (is_train_ticket, is_trip_sheet, get_invoice_type_label,
                      _TAXI_KW, _TRANSIT_KW, _AIR_KW)
@@ -143,6 +143,9 @@ def train_buyer_tax(raw):
     return ''
 
 
+DOCUMENT_RULES_VERSION = 1
+
+
 def extract_invoice_meta(filepath):
     """提取单张发票的统一元数据。
 
@@ -158,7 +161,8 @@ def extract_invoice_meta(filepath):
               machine_code drawer tax_rate items
     """
     res = {
-        'kind': 'unknown', 'type': '未知', 'amount': 0.0, 'date': '',
+        'document_rules': DOCUMENT_RULES_VERSION,
+        'kind': 'unknown', 'type': PENDING_DOCUMENT, 'amount': 0.0, 'date': '',
         'seller': '', 'buyer': '', 'invoice_no': '',
         'from_': '', 'to_': '', 'train': '', 'train_date': '',
         'train_time': '', 'car_no': '', 'seat_no': '', 'seat_class': '', 'seat': '',
@@ -175,19 +179,14 @@ def extract_invoice_meta(filepath):
         raw, err = extract_pdf_texts(filepath)
     except Exception:
         raw, err = '', 'read error'
-    if not raw:
+    excluded = invoice_exclusion(raw, filepath)
+    if excluded == PENDING_DOCUMENT:
+        res.update(parse_status='todo', parse_error=(
+            '没有可识别的文字' if not raw else '未识别到充分的发票信息'))
         return res
-
-    # ── 非电子发票（行程单 / 报销单据 / 报销辅助材料）—— 导入即分类 ──
-    # 用户口径：这类文件**不是发票**，不进金额合计、不进地图轨迹、不当发票用；
-    # 能对上某张真发票时作为那张发票的附属材料（见 core/attach.py），对不上就标废弃。
-    # 必须排在火车票/增值税之前：行程单文本里含大量 POI 名与酒店名，
-    # 走发票分支会把它们抽成销售方/项目名（实测抽出过「云端智能酒店」「中国铁路北京局集团」）。
-    if is_noninvoice(raw):
-        # ⚠️ amount 故意留 0：这类文件不是发票，不能进发票金额合计
-        #    （routes/pool.py 的 total_amount 直接对 amount 求和）。
-        #    票面合计放在 trip_amount，只在行程明细里展示。
-        ts = parse_trip_sheet(filepath) if is_trip_sheet(raw) else {}
+    if excluded:
+        # 材料不取通用金额或引用的票号。行程合计仅供现有行程明细展示。
+        ts = parse_trip_sheet(filepath) if excluded == '行程单' and is_trip_sheet(raw) else {}
         if ts.get('trips') or ts.get('trip_amount'):
             res.update({
                 'kind': 'noninvoice', 'type': '行程单',
@@ -203,7 +202,7 @@ def extract_invoice_meta(filepath):
         else:
             # 行程明细抽不出来（行程明细表 / 费用清单 / 报销凭证等其它辅助材料）：
             # 只登记类别，不带任何金额与行程字段。
-            res.update({'kind': 'noninvoice', 'type': '报销单据'})
+            res.update({'kind': 'noninvoice', 'type': excluded})
         # ⛔ 顶层 from_/to_/train 一律留空：routes/pool.py 的 _trip() 只要 from_ 和 to_
         #    都非空就判 mode='transit' 并画进地图。用户明确「打车不连线」，
         #    行程明细只走 trips 列表，避免被当成一条可连线的行程。

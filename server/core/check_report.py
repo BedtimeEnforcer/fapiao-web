@@ -399,7 +399,8 @@ def build_check_report_html(payload: dict, warnings: list, *,
     scan_copies = sum(len(r.get("dup_paths") or []) for r in rows)
     step_copies = int(_num(dd.get("dups_skipped")))
     copies = scan_copies + step_copies
-    reps = int(_num(dd.get("representatives"))) or len([r for r in rows if _txt(r.get("run_status")).strip() != "dup_skipped"])
+    reps = (int(_num(dd["representatives"])) if "representatives" in dd else
+            sum(not r.get("discarded") and r.get("run_status") != "dup_skipped" for r in rows))
 
     # 警告与异常：warnings + payload["warnings"] + payload["issues"] + 合并失败明细。
     all_warns = [w for w in _merge_unique(warnings, payload.get("warnings"))
@@ -410,7 +411,7 @@ def build_check_report_html(payload: dict, warnings: list, *,
     alerts += _merge_unique(payload.get("issues"))
     failed_merge = [x for x in (mg.get("failed") or []) if x]
     if actions["merge"] and failed_merge:
-        alerts.append("合并：" + str(len(failed_merge)) + " 个 PDF 未能并入「合并发票.pdf」：" + "、".join(_short(x, 40) for x in failed_merge[:8]))
+        alerts.append("合并：" + str(len(failed_merge)) + " 个 PDF 未能并入合并件：" + "、".join(_short(x, 40) for x in failed_merge[:8]))
     if payload.get("kind") and payload.get("kind") != "html":
         alerts.append(f"结果页类型异常：kind={payload.get('kind')}")
 

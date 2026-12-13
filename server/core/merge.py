@@ -2,9 +2,9 @@
 """core/merge.py — 发票 PDF 合并模块。依赖 pypdf。"""
 import os
 
-from pypdf import PdfWriter
+from .pdf_merge import merge_into
+from .parse import extract_pdf_texts, invoice_exclusion, validate_output_folder
 
-from .parse import _unique_path, validate_output_folder
 
 def merge_invoices(file_paths, output_folder, progress_cb=None):
     if not file_paths:
@@ -12,26 +12,20 @@ def merge_invoices(file_paths, output_folder, progress_cb=None):
     output_folder, output_error = validate_output_folder(output_folder)
     if output_error:
         return None, output_error
-    merged_path = _unique_path(os.path.join(output_folder, "合并发票.pdf"))
-    writer = PdfWriter()
-    failed_files = []
-    for i, fp in enumerate(file_paths):
-        if progress_cb:
-            progress_cb(i + 1, len(file_paths), f"合并: {os.path.basename(fp)[:30]}...")
-        try:
-            writer.append(fp)
-        except Exception as e:
-            failed_files.append({"filename": os.path.basename(fp), "reason": str(e)})
-    if len(writer.pages) == 0:
-        return None, "无法读取任何发票文件"
-    with open(merged_path, 'wb') as f:
-        writer.write(f)
-    return {
-        "merged_path": merged_path,
-        "page_count": len(writer.pages),
-        "merged_files": len(file_paths) - len(failed_files),
-        "failed_files": failed_files,
-    }, None
+    accepted, skipped = [], []
+    for fp in file_paths:
+        text, error = extract_pdf_texts(fp)
+        reason = error or invoice_exclusion(text, fp)
+        if reason:
+            skipped.append({"filename": os.path.basename(fp), "reason": reason})
+        else:
+            accepted.append(fp)
+    if not accepted:
+        return None, "没有可合并的发票，请检查文件类型和票面文字"
+    result, error = merge_into(accepted, output_folder, progress_cb)
+    if result:
+        result["failed_files"].extend(skipped)
+    return result, error
 
 
 def detect_special(text):

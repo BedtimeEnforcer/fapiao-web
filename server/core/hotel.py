@@ -14,8 +14,9 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
 
 from .config import FONT_NAME
+from . import output_names
 from .parse import (_unique_path, amount_upper, extract_invoice_fields,
-                    extract_pdf_texts, parse_date, collect_files, DedupRegistry)
+                    extract_pdf_texts, invoice_exclusion, parse_date, collect_files, DedupRegistry)
 from . import charts
 
 _RE_STAY = re.compile(
@@ -71,6 +72,7 @@ def parse_hotel_invoices(folder_or_files, is_folder, deduplicate, progress_cb=No
             checkout = '' if known.get('checkout_inferred') else known.get('checkout', '')
         else:
             raw_text, read_error = extract_pdf_texts(fp)
+            read_error = read_error or invoice_exclusion(raw_text, fp)
             if read_error:
                 failed_files.append({"filename": filename, "reason": read_error})
                 continue
@@ -137,7 +139,7 @@ def parse_hotel_invoices(folder_or_files, is_folder, deduplicate, progress_cb=No
 
 
 def build_hotel_itinerary_pdf(records, total_amount, output_folder):
-    out = _unique_path(os.path.join(output_folder, "住宿行程单.pdf"))
+    out = _unique_path(os.path.join(output_folder, output_names.itinerary(records, "hotel") + ".pdf"))
     doc = SimpleDocTemplate(out, pagesize=A4, topMargin=0.8 * cm, bottomMargin=1.2 * cm)
     elements, styles = [], getSampleStyleSheet()
     elements.append(Paragraph("住宿行程报销单",

@@ -15,7 +15,7 @@ const VAULT_LIMIT = 200;
 const VAULT_KIND_NAME = {
   train: '火车票', air: '机票', taxi: '打车票', bus: '客车票',
   hotel: '住宿票', food: '餐饮票', other: '其他', noninvoice: '非发票',
-  vat: '增值税发票', unknown: '票种待识别',
+  vat: '增值税发票', unknown: '待判定',
 };
 const VAULT_KIND_ORDER = ['train', 'air', 'taxi', 'bus', 'hotel', 'food', 'other', 'noninvoice'];
 /* 只有这些 kind 才拼 `var(--k-xxx)` —— 令牌清单是固定的，拼一个不存在的令牌
@@ -65,6 +65,9 @@ function vaultAmountHtml(a) {
 /** 顶栏「库占用」。三种状态：有数 / 空 / 不可用 —— 不留一个算不出来的假数字。 */
 function vaultPaintStat() {
   if (!el.vaultStat) return;
+  const info = document.getElementById('wbLibraryInfo');
+  if (info) info.textContent = vault.down ? '暂时无法读取发票库'
+    : vault.count ? '已保存 ' + vault.count + ' 份文件' : '导入的发票会在这里留存';
   if (vault.down) {
     el.vaultStat.textContent = '发票库 不可用';
     el.vaultStat.title = '发票库接口还没就位（/api/vault/stats 返回 404）';
@@ -75,8 +78,8 @@ function vaultPaintStat() {
     el.vaultStat.title = '发票库是空的 —— 点这里进去看看';
     return;
   }
-  el.vaultStat.textContent = `发票库 ${vault.count} 张 · ${fmtSize(vault.bytes)}`;
-  el.vaultStat.title = `发票库 ${vault.count} 张，占用 ${fmtSize(vault.bytes)} —— 点这里进去`;
+  el.vaultStat.textContent = `发票库 ${vault.count} 份 · ${fmtSize(vault.bytes)}`;
+  el.vaultStat.title = `发票库 ${vault.count} 份，占用 ${fmtSize(vault.bytes)} —— 点这里进去`;
 }
 
 /* 一次性把 /api/vault/stats 的结果灌进 vault 的计数字段。
@@ -194,7 +197,7 @@ function vaultRenderKpis() {
     + `<span class="kdot" data-cat="${esc(k)}" style="background:${vaultKindToken(k)}"></span>`
     + `${esc(vaultKindName(k))} <b>${Number(bk[k]) || 0}</b></span>`).join('');
   const items = [
-    { label: '库内', value: `${vault.count} 张` },
+    { label: '库内', value: `${vault.count} 份` },
     { label: '占用', value: fmtSize(vault.bytes), cls: 'accent' },
     { label: '票种分布', html: dist, cls: 'kpi-text' },
     { label: '最近入库', html: vault.latest ? esc(vaultStr(vault.latest).replace('T', ' ').slice(0, 16)) : '<span class="muted">—</span>', cls: 'kpi-text' },
@@ -294,7 +297,7 @@ function vaultRender() {
     if (paged) {
       const start = vault.page * VAULT_LIMIT + 1;
       const end = Math.min(vault.total, start + vault.rows.length - 1);
-      el.vaultPageInfo.textContent = `第 ${start}–${end} 张，共 ${vault.total} 张`;
+      el.vaultPageInfo.textContent = `第 ${start}–${end} 份，共 ${vault.total} 份`;
       el.vaultPrev.disabled = vault.page === 0;
       el.vaultNext.disabled = (vault.page + 1) * VAULT_LIMIT >= vault.total;
     }
@@ -375,8 +378,8 @@ async function vaultDeleteIds(ids, what) {
       return;
     }
     const leftovers = Number(data.failed || 0) + Number(data.cleanup_failed || 0);
-    if (leftovers) toast(`已删除 ${Number(data.deleted) || 0} 张，另有 ${leftovers} 项未完成；请检查磁盘权限后重试`, 'err', 6000);
-    else toast(`已删除 ${Number(data.deleted) || 0} 张，释放 ${fmtSize(Number(data.bytes_freed) || 0)}`, 'ok');
+    if (leftovers) toast(`已删除 ${Number(data.deleted) || 0} 份，另有 ${leftovers} 项未完成；请检查副本是否缺失、内容是否匹配及磁盘权限`, 'err', 6000);
+    else toast(`已删除 ${Number(data.deleted) || 0} 份，释放 ${fmtSize(Number(data.bytes_freed) || 0)}`, 'ok');
     ids.forEach((id) => vault.picked.delete(id));
     await vaultFetchList();          // 列表 + 顶栏「库占用」一起刷新
     await vaultRefreshStat();        // 顶栏以 /stats 为准（有筛选时 list 的 count 只是子集口径）
@@ -387,7 +390,7 @@ async function vaultDeleteIds(ids, what) {
 
 async function vaultClearAll() {
   if (!vault.count) { toast('发票库本来就是空的', 'info'); return; }
-  if (!window.confirm(`一键清空发票库里的全部 ${vault.count} 张？\n`
+  if (!window.confirm(`一键清空发票库里的全部 ${vault.count} 份？\n`
     + '只删发票库里的副本，磁盘原件不会动；这个动作不能撤销。')) return;
   try {
     const { status, data } = await api(`${VAULT_API}/clear`, {
@@ -399,8 +402,8 @@ async function vaultClearAll() {
       return;
     }
     const leftovers = Number(data.failed || 0) + Number(data.cleanup_failed || 0);
-    if (leftovers) toast(`已处理 ${Number(data.deleted) || 0} 张，另有 ${leftovers} 项未完成；请检查磁盘权限后重试`, 'err', 6000);
-    else toast(`已清空 ${Number(data.deleted) || 0} 张，释放 ${fmtSize(Number(data.bytes_freed) || 0)}`, 'ok');
+    if (leftovers) toast(`已处理 ${Number(data.deleted) || 0} 份，另有 ${leftovers} 项未完成；请检查副本是否缺失、内容是否匹配及磁盘权限`, 'err', 6000);
+    else toast(`已清空 ${Number(data.deleted) || 0} 份，释放 ${fmtSize(Number(data.bytes_freed) || 0)}`, 'ok');
     vault.picked.clear();
     await vaultFetchList();
     await vaultRefreshStat();        // 清空后顶栏必须立刻归零（这里以前踩过 falsy 0 的坑）
@@ -426,7 +429,7 @@ async function vaultImportToWorkbench() {
     vaultSyncActions();
     vault.workbenchDirty = false;
   }
-  if (missing) toast(`${missing} 张没有库内路径，已跳过`, 'info');
+  if (missing) toast(`${missing} 份没有库内路径，已跳过`, 'info');
 }
 
 /* 发票库视图的 DOM 契约。少一个节点就整体跳过接线（照 seReady 的写法），
@@ -521,7 +524,7 @@ function bindVault() {
     }
     // 预览走库内副本的现成接口，和新标签页打开 PDF 是同一件事
     if (b.dataset.vact === 'preview') { window.open(`${VAULT_API}/file?id=${id}`, '_blank'); return; }
-    vaultDeleteIds([id], '删除这张票');
+    vaultDeleteIds([id], '删除这份文件');
   });
 
   el.vaultPickAll.addEventListener('change', (e) => {
@@ -538,7 +541,7 @@ function bindVault() {
   el.vaultDelSel.addEventListener('click', () => {
     const ids = [...vault.picked];
     if (!ids.length) return;
-    vaultDeleteIds(ids, `删除选中的 ${ids.length} 张`);
+    vaultDeleteIds(ids, `删除选中的 ${ids.length} 份`);
   });
   el.vaultClearAll.addEventListener('click', vaultClearAll);
   el.vaultImport.addEventListener('click', vaultImportToWorkbench);

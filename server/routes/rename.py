@@ -19,6 +19,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from . import _shared                                   # 导入即完成 sys.path 设置
+from core import vault
 from core.rename import parse_invoice_for_rename        # noqa: E402
 from core.parse import _unique_path                     # noqa: E402
 
@@ -52,6 +53,8 @@ def apply_rename(fp: str, new_name: str, mode: str = "inplace", out_dir: str = "
         name += os.path.splitext(fp)[1]
 
     use_copy = (mode or "inplace").lower() == "copy"
+    if not use_copy and vault.is_vault_copy(fp):
+        return {"ok": False, "reason": "发票库副本不能原地改名，请选择“复制原件”并指定库外目录"}
     try:
         if use_copy:
             target = _unique_path(os.path.join(out_dir, name))

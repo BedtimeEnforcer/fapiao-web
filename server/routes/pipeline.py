@@ -16,14 +16,8 @@
    都是这个写法 —— 沿用。
 3. **白名单**：`selected_ids` 是**服务端行 id 的下标集合**，每个都要在
    `scan_id → paths_set` 里出现才放行。否则这个接口就是「任意路径改名/合并器」。
-4. **查重键**（`_dedup_key`）：主键 `(归一化发票号, 金额)`，金额缺失退回
-   `(发票号,)`；⛔ 刻意**不用** `pool._copy_key` 的 stem 回退 —— 重命名会改掉
-   stem，会让同一张票的 pdf/ofd 被判成两张、合并两遍。⛔ 也刻意给 NO 键带上
-   金额，与 `pool._copy_key` 相反：「同票号不同金额的重开票」在这里不能被误并。
-   **无票号**的行才退回 `parse.file_md5`（内容级）——「有票号」的组内只留一份
-   代表件、不比 md5（pdf/ofd 内容天然不同，比了就两份都进合并件）。
-5. **重命名一律 copy**：磁盘原件绝对不动（硬约束 3）。
-   `new_name` 一律服务端用 `rename.generate_invoice_filename` 算，不接受前端传名。
+4. 有号码按号码归并，无号码按内容归并。合并产物独立命名，保留历史输出。
+5. 支持复制或原地改名。库内副本仅支持复制。
 6. **失败不静默**：任何一步出问题都进 `warnings` 或 `skipped`，
    机制性失败（无文字层、目标已存在）带 `need_human: true`。
 """
@@ -35,7 +29,6 @@ import os
 import re
 import threading
 import time
-import traceback
 import uuid
 
 from fastapi import APIRouter
@@ -44,6 +37,7 @@ from fastapi.responses import JSONResponse
 from . import _shared
 from . import pool as pool_routes
 
+from core import output_names, pdf_merge, vault
 from core.rename import generate_invoice_filename  # noqa: E402
 from core.check_report import build_check_report_html, report_title  # noqa: E402
 
@@ -124,7 +118,7 @@ def _idem_key(scan_id, selected_ids, actions, out_dir, rename_mode,
     刻意把 `dry_run` 也算进去 —— 预演与真跑是两种结果，不能互相命中。
     """
     raw = "|".join([
-        str(scan_id), ",".join(str(i) for i in sorted(selected_ids)),
+        str(scan_id), ",".join(str(i) for i in selected_ids),
         json.dumps(actions, sort_keys=True, ensure_ascii=False),
         str(out_dir), str(rename_mode), str(expected_name), str(expected_tax_id),
         str(failure_policy), "1" if dry_run else "0",
@@ -163,14 +157,19 @@ def _runs_claim(key: str, run_id: str, progress: _Progress):
 
 
 def _runs_put(key: str, state: str, run_id, progress, payload) -> None:
-    """写入/更新幂等槽位（running 与 done 共用一格，前端 409 时能拿到进度）。"""
+    """记录产物指纹，避免重复请求指向不同文件。"""
+    merged = payload.get("stages", {}).get("merge", {}).get("merged_path")
+    try:
+        digest = pool_routes.file_md5(merged) if merged else None
+    except OSError:
+        digest = None
     with _RUNS_LOCK:
         now = time.time()
         for k in [k for k, v in _RUNS.items()
                   if v.get("state") == "done" and now - v["created_at"] > _RUN_TTL]:
             _RUNS.pop(k, None)
         _RUNS[key] = {"created_at": now, "state": state, "run_id": run_id,
-                      "progress": progress, "payload": payload}
+                      "progress": progress, "payload": payload, "merged_digest": digest}
         done_keys = [k for k, v in _RUNS.items() if v.get("state") == "done"]
         while len(done_keys) > _RUN_MAX:
             _RUNS.pop(done_keys.pop(0), None)
@@ -200,21 +199,7 @@ def _abspath_norm(p: str) -> str:
 
 
 def _dedup_key(row):
-    """本流水线的查重主键：``("NO", 归一化发票号)``；无号码时返回 None（交给内容指纹）。
-
-    **为什么不带金额**（2026-10-11 主理人裁定，**推翻契约第 5 条**）：
-    发票号码在票据体系里**全局唯一**，同号 ⇒ 同一张票，不可能是两张。带金额会制造两个方向的错：
-      ① 同一张票的 pdf / ofd / xml 各格式解析出的金额偶有出入 —— `pool._copy_key` 的注释
-         （`pool.py:310-331`）记录了实测反例「一组 ofd+pdf+xml 三副本、号码逐字相同但金额解析不一致」，
-         带金额恰恰会放过最该废弃的那一份，**同一张票被算两遍**；
-      ② 真正的「红冲重开」会拿到**新的**发票号，根本不需要靠金额区分。
-    ⇒ 与 `pool._copy_key` 的 NO 分支口径**刻意保持一致**（这一点是刻意对齐，不是「顺手」）。
-    金额不一致时**不拆分**，只记一条 warning 让用户看得见（见 `_stage_dedup`）。
-
-    ⚠️ 与 `pool._copy_key` 仍有两处刻意差异，别「顺手对齐」：
-      * 这里**没有 stem 回退** → 避免重命名改了 stem 之后同一张票被判成两张；
-      * 这里**不把发票号当成唯一身份**（见 `_stage_dedup` 的两类分组口径）。
-    """
+    """按归一化号码查重，缺号时由调用方比较内容指纹。"""
     no = _norm_no(row.get("invoice_no"))
     if not no:
         return None                                   # 没票号 → 只能靠 file_md5 证明是同一份
@@ -262,7 +247,8 @@ def _selected_rows(scan: dict, selected_ids, warnings: list, issues: list):
                             "step": "preflight", "reason": reason,
                             "need_human": True})
             continue
-        picked.append(row)
+        # 每次运行独立保存状态，避免上次的跳过标记或输出路径影响下一次。
+        picked.append(dict(row))
 
     if not picked:
         return [], skipped, "没有任何有效的选中行"
@@ -299,7 +285,7 @@ def _stage_dedup(rows: list, warnings: list):
       * 代表件选取：`.pdf` 优先于 `.ofd`（沿用 `pool._COPY_RANK`），同级取路径更短者
         （稳定可复现，不会今天留 a.pdf、明天留 b.pdf）。
 
-    即使 `actions.dedup=false` 这一步也照跑：它决定第 ⑤ 步合并喂哪些文件。
+    仅在勾选查重时执行。
     """
     groups = {}                                       # 键 → [行]；有票号与无票号用不同键型
     dups_skipped = 0
@@ -505,76 +491,30 @@ def _copy_file(src: str, dst: str) -> None:
 # ─────────────────────────── ⑤ 合并（只喂代表件）───────────────────────────
 
 def _stage_merge(rows: list, out_dir: str, source_norm: set, warnings: list):
-    """把代表件里的 PDF 合并成 `<out_dir>/合并发票.pdf`。
-
-    * 只喂 `.pdf`：pypdf 读不了 .ofd（那会整批 fail 并留一堆噪音）；
-    * 单个文件读失败 → 进 `failed` 列表（不静默吞）；
-    * 目标已存在 → **覆盖**（这是本流水线自己的产物名，重跑必须拿到新的合并件；
-      否则用户看到的是上一轮的旧文件却以为这次成功了 —— 契约只为**重命名**规定了
-      「已存在就跳过」，合并件没有这条）；
-    * ⛔ 唯一的例外：`合并发票.pdf` 正好是本次运行读进来的**原件**之一
-      （用户把输出目录指到了发票所在目录，里面真有一份叫「合并发票.pdf」的票）
-      → 拒绝，绝不覆盖原件（硬约束 3）。
-    * 先写 `<目标>.incomplete` 再 `os.replace`：中途失败不会留下半份坏 PDF。
-    """
-    from core import pdf_merge
-
-    stage = {"merged_path": None, "page_count": 0, "failed": []}
-    skipped = []
-    pdfs = [r for r in rows
-            if pool_routes._row_ext(r) == ".pdf" and not r.get("discarded")
-            and r.get("run_status") != "dup_skipped"]
-
-    if not pdfs:
-        warnings.append("合并：本批没有可合并的 PDF（仅有 OFD 或全部被跳过），已跳过")
-        return stage, skipped
-
-    merged_path = os.path.join(out_dir, "合并发票.pdf")
-    if _abspath_norm(merged_path) in source_norm:
-        warnings.append(f"合并：{merged_path} 是本次读入的原件，拒绝覆盖（请换输出目录）")
-        skipped.append({"id": None, "filename": merged_path, "step": "merge",
-                        "reason": "目标路径与原件同名，已拒绝覆盖", "need_human": True})
-        return stage, skipped
-
-    replacing = os.path.exists(merged_path)
-    tmp_path = merged_path + ".incomplete"
+    """只合并选中的 PDF，避免覆盖任何原件或过去的输出。"""
+    stage = {"merged_path": None, "page_count": 0, "merged_files": 0, "failed": []}
+    paths = [pool_routes._row_path(r) for r in rows
+             if pool_routes._row_ext(r) == ".pdf" and not r.get("discarded")
+             and r.get("run_status") != "dup_skipped"]
     try:
-        os.makedirs(out_dir, exist_ok=True)
-        result, err = pdf_merge.merge_to([pool_routes._row_path(r) for r in pdfs],
-                                         tmp_path)
-    except Exception as e:
-        _safe_unlink(tmp_path)
-        warnings.append(f"合并失败：{e}｜{traceback.format_exc(limit=2).splitlines()[-1]}")
-        return stage, skipped
+        if paths:
+            result, error = pdf_merge.merge_into(paths, out_dir, protected=source_norm)
+        else:
+            result, error = None, "本批没有可合并的 PDF"
+    except Exception as exc:
+        result, error = None, str(exc)
+    if not result:
+        reason = f"合并失败：{error}"
+        stage["error"] = reason
+        warnings.append(reason)
+        return stage, [{"id": None, "filename": "", "step": "merge",
+                        "reason": reason, "need_human": True}]
 
-    if err:
-        _safe_unlink(tmp_path)
-        warnings.append(f"合并失败：{err}")
-        return stage, skipped
-
-    try:
-        os.replace(tmp_path, merged_path)
-    except OSError as e:
-        _safe_unlink(tmp_path)
-        warnings.append(f"合并：写盘失败（{e}）；临时文件已清理")
-        return stage, skipped
-
-    if replacing:
-        warnings.append(f"合并：已覆盖上一次的 {merged_path}")
-    stage["merged_path"] = merged_path
-    stage["page_count"] = result["page_count"]
-    stage["failed"] = result.get("failed_files", [])
-    for f in stage["failed"]:
-        warnings.append(f"合并：{f.get('filename')} 读取失败（{f.get('reason')}）")
-    return stage, skipped
-
-
-def _safe_unlink(path: str) -> None:
-    """删不掉也不抛（清理临时文件而已，别把整次运行带崩）。"""
-    try:
-        os.remove(path)
-    except OSError:
-        pass
+    stage.update(merged_path=result["merged_path"], page_count=result["page_count"],
+                 merged_files=result["merged_files"], failed=result["failed_files"])
+    for item in stage["failed"]:
+        warnings.append(f"合并：{item['filename']} 读取失败（{item['reason']}）")
+    return stage, []
 
 
 # ─────────────────────────── ⑥ 收尾（预览页 + 记录）───────────────────────────
@@ -592,14 +532,16 @@ def _write_preview(payload: dict, warnings: list):
     """
     from . import preview as preview_routes
     preview_url = report_url = ""
+    title = report_title(payload)
+    count = payload["stages"]["dedup"]["representatives"]
+    name = output_names.report(title, count)
     try:
         d = preview_routes.new_run_dir("pipeline")
     except Exception as e:                            # 目录都建不出来，两页一起放弃
         warnings.append(f"收尾：预览目录创建失败（{e}），结果数据仍已返回")
         return preview_url, report_url
     try:
-        title = report_title(payload)
-        p = os.path.join(d, "发票处理结果.html")
+        p = os.path.join(d, f"{name}_备用.html")
         with open(p, "w", encoding="utf-8") as f:
             f.write(_preview_html(payload))
         preview_routes.decorate(p, label=title, out_sub="发票处理输出")
@@ -607,8 +549,7 @@ def _write_preview(payload: dict, warnings: list):
     except Exception as e:                            # 预览失败不影响主流程，但必须说出来
         warnings.append(f"收尾：预览页生成失败（{e}），结果数据仍已返回")
     try:
-        title = report_title(payload)
-        p = os.path.join(d, f"{title}.html")
+        p = os.path.join(d, f"{name}.html")
         with open(p, "w", encoding="utf-8") as f:
             f.write(build_check_report_html(payload, warnings, title=title))
         preview_routes.decorate(p, label=title, out_sub="发票处理输出")
@@ -714,6 +655,20 @@ def _run_pipeline(scan: dict, payload: dict, prog: _Progress,
     if sel_err:
         issues.append({"step": "preflight", "reason": sel_err})
     skipped.extend(pre_skipped)
+    # 旧界面或直接请求可能提交包含材料的整批行。先排除再预检、计数和写报告。
+    before = len(picked)
+    picked = [r for r in picked if not r.get("discarded") and r.get("kind") not in ("noninvoice", "unknown")]
+    if len(picked) < before:
+        warnings.append(f"已排除 {before - len(picked)} 份非发票或待判定文件，不计入金额和张数")
+        if not picked:
+            issues.append({"step": "preflight", "reason": "所选文件均为非发票或待判定文件，没有可处理的发票"})
+    if act["rename"] and rename_mode == "inplace" and any(
+            vault.is_vault_copy(r["path"]) for r in picked):
+        issues.append({"step": "preflight", "reason": "所选发票含库内副本，请在设置中选择“复制原件”再执行"})
+    for row in picked:
+        reason = pool_routes.changed_input(row)
+        if reason:
+            issues.append({"step": "preflight", "reason": reason})
 
     total_sel = len(picked)
     prog.put(total=total_sel)
@@ -752,7 +707,8 @@ def _run_pipeline(scan: dict, payload: dict, prog: _Progress,
         }
 
     # 本次运行允许读写的原件白名单（归一化）—— 合并件落盘前用它挡「覆盖原件」
-    source_norm = {_abspath_norm(p) for p in (scan.get("paths_set") or ())}
+    source_norm = {_abspath_norm(p) for key in ("inputs", "paths_set")
+                   for p in scan.get(key, ())}
 
     # ── ② 查重（仅在勾选后执行）────────────────────────────────
     if act["dedup"]:
@@ -826,6 +782,8 @@ def _run_pipeline(scan: dict, payload: dict, prog: _Progress,
         prog.put(stage="rename", index=_base, total=_grand)
         rename_counter, rename_skipped = _stage_rename(
             _tap(representatives, "rename"), out_dir, warnings, rename_mode)
+        if rename_mode == "inplace":
+            pool_routes.sync_renamed(scan, representatives)
         skipped.extend(rename_skipped)
         _base += len(representatives)
 
@@ -861,10 +819,11 @@ def _run_pipeline(scan: dict, payload: dict, prog: _Progress,
         "rename_mode": rename_mode,
         "out_dir": out_dir,                            # 结果页要显示输出目录
     }
+    if merge_stage.get("error") and not (act["check"] or act["rename"]):
+        payload_out.update(ok=False, error=merge_stage["error"])
     # 入库结果要进入报告和运行记录；ingest 会按文件返回失败数，未必抛异常。
     try:
-        from core import vault as _vault
-        vault_result = _vault.ingest([r["path"] for r in picked if r.get("path")])
+        vault_result = vault.ingest([r["path"] for r in picked if r.get("path")])
         vault_failed = int(vault_result.get("failed") or 0)
         if vault_failed:
             reasons = vault_result.get("errors") or []
@@ -932,10 +891,27 @@ def run(payload: dict):
         return JSONResponse({"ok": False, "error": "run_id 格式不正确"}, status_code=400)
 
     prog = _Progress()
+    # 写文件按运行号幂等。新点击使用新运行号，进行中的任务仍互斥。
+    if not dry_run and (actions.get("rename", True) or actions.get("merge", True)):
+        key += ":" + requested_run_id
     state, hit = _runs_claim(key, requested_run_id, prog)
     if state != "claimed":
         if state == "done":
-            # 幂等命中：直接回上次结果，**不重复写盘**
+            rows, _, _ = _selected_rows(scan, selected_ids, [], [])
+            for row in rows:
+                reason = pool_routes.changed_input(row)
+                if reason:
+                    return JSONResponse({"ok": False, "error": reason, "need_rescan": True},
+                                        status_code=409)
+            merged = hit["payload"].get("stages", {}).get("merge", {}).get("merged_path")
+            if merged:
+                try:
+                    valid = pool_routes.file_md5(merged) == hit.get("merged_digest")
+                except OSError:
+                    valid = False
+                if not valid:
+                    return JSONResponse({"ok": False, "error": "上次合并件已变化，请重新开始"},
+                                        status_code=409)
             out = dict(hit["payload"])
             out["idempotent"] = True
             out["run_id"] = hit["run_id"]
@@ -960,7 +936,11 @@ def run(payload: dict):
     # 首次执行：显式给出 `idempotent=False`（而不是让它缺席）——
     # 前端只需看这一个键就能区分「刚跑完」与「命中上次结果」。
     result.setdefault("idempotent", False)
-    _runs_put(key, "done", result.get("run_id"), prog, result)
+    if result["ok"]:
+        _runs_put(key, "done", result.get("run_id"), prog, result)
+    else:
+        with _RUNS_LOCK:
+            _RUNS.pop(key, None)
     return result
 
 
