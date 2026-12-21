@@ -37,7 +37,7 @@ function saveCheckExpected() {
    HTML 结构由并行同事提交、ID 已冻结：若某个节点还没落地，本块整体跳过并告警，
    宁可是设置页不响应，也不能让 init() 抛错拖垮整站。 */
 const PREF_STORE_KEY = SETTINGS_STORE_PREFIX + 'prefs-v1';
-const PREF_DEFAULTS = { outDir: '', renameMode: 'copy', policy: 'skip' };
+const PREF_DEFAULTS = { outDir: '', renameMode: 'inplace', policy: 'skip' };
 let sePrefs = { ...PREF_DEFAULTS };    // 设置页的本地记忆（启动时 loadPrefs() 读回）
 let seBannerDismissed = false;         // 本次会话点过「关闭」就不再弹（不写 localStorage）
 let seVerCache = '';                   // /api/health 拿到的版本号（不硬编码）
@@ -47,7 +47,6 @@ const SE_IDS = [
   'viewSettings', 'seName', 'seTax', 'seHintHeader',
   'seOutDir', 'sePickDir', 'seOpenDir',
   'seRenameMode', 'seRenameCopy', 'seRenameMove',
-  'sePolicy', 'sePolicySkip', 'sePolicyStop',
   'seTheme', 'seThemeDark', 'seThemeLight',
   'seVer', 'sePath', 'seSaved',
 ];
@@ -72,8 +71,8 @@ function loadPrefs() {
     /* ⑪（用户 2026-10-11）：「移动原件」这个叫法不对，也不叫移动 —— 它是
        **修改原件**：直接改磁盘上原件自己的文件名，内容与位置都不动，是被允许的。
        data-v 由 'move' 改成 'inplace'（POST /api/pool/run 的 rename.mode 新取值）；
-       老记忆里可能还留着 'move'，落到默认 'copy' 是安全的读法。 */
-    renameMode: v.renameMode === 'inplace' ? 'inplace' : PREF_DEFAULTS.renameMode,
+       保留已保存的复制偏好。 */
+    renameMode: ['copy', 'move'].includes(v.renameMode) ? 'copy' : PREF_DEFAULTS.renameMode,
     policy:     v.policy === 'stop' ? 'stop' : PREF_DEFAULTS.policy,
   };
   return sePrefs;
@@ -104,13 +103,17 @@ function seFlashSaved() {
 
 /** 分段按钮组：只给选中项挂 `.on`（CSS 侧配 `.se-seg.on`），null 自动忽略。 */
 function seSyncSeg(buttons, value) {
-  buttons.forEach((b) => { if (b) b.classList.toggle('on', b.dataset.v === value); });
+  buttons.forEach(b => {
+    if (!b) return;
+    const active = b.dataset.v === value;
+    b.classList.toggle('on', active);
+    b.setAttribute('aria-pressed', String(active));
+  });
 }
 
 /** 同步两组分段按钮的选中态。 */
 function seSyncSegs() {
   seSyncSeg([el.seRenameCopy, el.seRenameMove], sePrefs.renameMode);
-  seSyncSeg([el.sePolicySkip, el.sePolicyStop], sePrefs.policy);
 }
 
 /** 同步外观按钮的选中态（供 applyTheme 复用）。 */
@@ -157,6 +160,20 @@ function bindSettings() {
 
   // 返回工作台：顶栏齿轮是开关（再点一次也能回），这里给第二条更显眼的出口
   const back = $('seBack');
+  const density = $('seDensity');
+  const syncDensity = value => {
+    const mode = value === 'normal' ? 'normal' : 'compact';
+    document.documentElement.dataset.density = mode;
+    seSyncSeg([...density.querySelectorAll('button')], mode);
+  };
+  const densityKey = SETTINGS_STORE_PREFIX + 'density';
+  syncDensity(localStorage.getItem(densityKey));
+  density.addEventListener('click', e => {
+    const mode = e.target.closest('button')?.dataset.v;
+    if (!mode) return;
+    syncDensity(mode);
+    localStorage.setItem(densityKey, mode);
+  });
   if (back) back.addEventListener('click', () => switchModule('workbench'));
 
   // 抬头 / 税号：真源仍是核对模块那两个 input，这里只是同一份数据的另一个入口
@@ -201,16 +218,6 @@ function bindSettings() {
     const btn = e.target.closest('button[data-v]');
     if (!btn || btn.disabled) return;
     sePrefs.renameMode = btn.dataset.v;
-    savePrefs();
-    seSyncSegs();
-    seFlashSaved();
-  });
-
-  // 失败策略（skip / stop）—— stop 仍是 disabled，点了不响应
-  el.sePolicy.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-v]');
-    if (!btn || btn.disabled) return;
-    sePrefs.policy = btn.dataset.v;
     savePrefs();
     seSyncSegs();
     seFlashSaved();

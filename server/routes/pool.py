@@ -105,7 +105,7 @@ def _check_status(raw: str, expected_name: str, expected_tax_id: str, info: dict
     （原来 242 张票 = 484 次解析）。不传则退回老行为，独立调用本函数仍然正确。
     """
     if not expected_name and not expected_tax_id:
-        return {"status": "unknown", "reason": "未设置核对预设"}
+        return {"status": "unknown", "reason": "未填写核对抬头或税号"}
 
     if info is None:
         info = extract_invoice_fields(raw or "")
@@ -536,10 +536,12 @@ def _scan_cache_put(scan_id: str, rows: list, paths_set: frozenset, inputs: froz
 
 
 def sync_renamed(scan: dict, renamed: list[dict]) -> None:
-    """只同步实际改名成功的行。原始输入清单继续用于保护隐藏副本和附件。"""
+    """同步改名或已核验的原件新位置。原始清单仍保护隐藏副本和附件。"""
     with _SCAN_LOCK:
         for row in renamed:
-            if row.get("run_status") != "renamed" or row["path"] == row.get("original_path"):
+            if row["path"] == row.get("original_path"):
+                continue
+            if row.get("run_status") != "renamed" and not row.get("_scan_path"):
                 continue
             current = scan["rows"][row["id"]]
             current.update(path=row["path"], filename=row["filename"])
@@ -573,6 +575,20 @@ def _scan_cache_get(scan_id: str):
             _SCAN_CACHE.pop(scan_id, None)
             return None, "扫描快照已过期（超过 30 分钟），请重新扫描"
         return item, ""
+
+
+@router.post("/recheck")
+def recheck(payload: dict):
+    """设置变动时仅核对当前快照，不重扫目录、不重新入库。"""
+    scan, error = _scan_cache_get(payload.get("scan_id"))
+    if not scan:
+        return JSONResponse({"ok": False, "error": error}, status_code=409)
+    name = (payload.get("expected_name") or "").strip()
+    tax = (payload.get("expected_tax_id") or "").strip()
+    checks = [row["check"] if row.get("discarded") else
+              _check_status(row.get("_raw"), name, tax, row.get("_info"))
+              for row in scan["rows"]]
+    return {"ok": True, "checks": checks}
 
 
 # ── 契约 2 / 3：导入解析的**真实进度**（2026-10-11 用户第⑦条）──────────────
@@ -678,9 +694,12 @@ def scan(payload: dict):
         try:
             digest = file_md5(fp)
             in_vault = bool(core_vault and core_vault.is_vault_copy(fp))
-            if in_vault and not core_vault.registered_copy_matches(fp, digest):
+            copy_name = core_vault.registered_copy_name(fp, digest) if in_vault else None
+            if in_vault and not copy_name:
                 raise ValueError("库内副本与记录不符，请保留原件并检查发票库")
             row = _pool_row(fp, i, expected_name, expected_tax_id, meta=cached_meta.get(fp))
+            if copy_name:
+                row["filename"] = copy_name
             row["_digest"] = digest
             row["source_kind"] = ("vault" if in_vault else
                                   "upload" if os.path.dirname(os.path.abspath(fp)) ==
@@ -700,7 +719,7 @@ def scan(payload: dict):
     #    这一步必须在**全批行都建好之后**做 —— core.attach 要拿金额/文件名/日期
     #    跟其它记录比，单文件解析阶段（facets.extract_invoice_meta）看不到全局。
     #    挂上的进宿主发票（自己不占一行），挂不上的标 discarded=True 留在列表里。
-    # 已匹配的行程单在工作台沿用原摘要，但不能因移出列表而漏存原件。
+    # 保留源行，归并完成后恢复为只可预览的材料。
     materials = [r for r in rows if r.get("kind") == "noninvoice"]
     rows = core_attach.attach_noninvoices(rows)
 
@@ -713,7 +732,11 @@ def scan(payload: dict):
     #    ⚠️ 必须放在 `_dedup_copies` **之后**：同票副本已经不占行了，只把代表件
     #       灌进库 —— 同一张发票在库里存两份（PDF 一份、OFD 一份）纯属噪音。
     attached = [r for r in materials if not r.get("discarded")]
-    vault_failed = _vault_ingest(rows + attached, errors)
+    # 保持发票的快照下标不变，避免已匹配的行程单在列表中消失。
+    for material in attached:
+        material.update(id=len(rows), discarded=True, amount=0, included_in_detail=True)
+        rows.append(material)
+    vault_failed = _vault_ingest(rows, errors)
     if core_vault is not None:
         try:
             ids = core_vault.item_ids_for_paths(r["path"] for r in rows)
@@ -738,6 +761,7 @@ def scan(payload: dict):
         "count": len(rows),  # 列表行数，兼容按下标选择的调用方
         "invoice_count": sum(not r.get("discarded") for r in rows),
         "material_count": len(materials),
+        "duplicate_count": sum(len(r.get("dup_paths") or []) for r in rows),
         "pending_count": sum(r.get("kind") == "unknown" for r in rows),
         "total_amount": round(sum(r["amount"] for r in rows), 2),
         "errors": errors,

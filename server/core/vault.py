@@ -42,7 +42,7 @@ import threading
 import uuid
 from contextlib import closing
 
-from . import journey_info, parse
+from . import journey_info, parse, upload_names
 
 # ─────────────────────────── 路径 ───────────────────────────
 
@@ -410,7 +410,7 @@ def _row_dict(r: sqlite3.Row) -> dict:
         meta = dict(meta, **ofd)
     return {
         "id": r["id"],
-        "file_name": r["file_name"],
+        "file_name": upload_names.display_name(r["orig_path"], filename=r["file_name"]),
         "stored_path": r["stored_path"],
         "rel_path": r["rel_path"],
         "ext": r["ext"],
@@ -725,14 +725,20 @@ def is_vault_copy(path: str) -> bool:
         return False
 
 
-def registered_copy_matches(path: str, digest: str) -> bool:
-    """从发票库重导时，拒绝旧版多个记录共用一路径或内容错位的副本。"""
+def registered_copy_name(path: str, digest: str) -> str | None:
+    """仅返回唯一且内容匹配的登记副本名称。"""
     if not os.path.isfile(DB):
-        return False
+        return None
     with closing(_connect()) as con:
-        rows = con.execute("SELECT md5 FROM invoices WHERE stored_path = ? COLLATE NOCASE",
+        rows = con.execute("SELECT md5, orig_path, file_name FROM invoices WHERE stored_path = ? COLLATE NOCASE",
                            (os.path.abspath(path),)).fetchall()
-    return len(rows) == 1 and rows[0]["md5"] == digest
+    if len(rows) != 1 or rows[0]["md5"] != digest:
+        return None
+    return upload_names.display_name(rows[0]["orig_path"], filename=rows[0]["file_name"])
+
+
+def registered_copy_matches(path: str, digest: str) -> bool:
+    return registered_copy_name(path, digest) is not None
 
 
 def copy_matches(path: str, digest: str) -> bool:

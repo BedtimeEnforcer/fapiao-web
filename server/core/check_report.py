@@ -149,13 +149,12 @@ def report_icon_svg(size: int = 30, palette: dict | None = None) -> str:
 
 # ─────────────────────────── 判读 ───────────────────────────
 
-#: 核对状态 → (pills 类, 中文结论)。`unknown` 既表示「没做核对」也表示「读不出来」，
-#: 两种都归到「无法判定」这一档，靠备注列说清具体原因。
+# 缺少核对预设时未核对，票面字段缺失则由核对服务返回 review。
 _CHECK_LABEL = {
     "pass": ("ok", "通过"),
     "fail": ("err", "不符"),
     "review": ("warn", "待确认"),
-    "unknown": ("dim", "无法判定"),
+    "unknown": ("dim", "未核对"),
 }
 
 
@@ -211,7 +210,9 @@ def _kv_rows(pairs) -> str:
 def _detail_table(rows: list, total: float, skipped_rows: int, notes: dict) -> str:
     """核对明细：序号 · 文件名 · 发票类型 · 开票日期 · 销售方 · 金额 · 结论 · 备注。"""
     trs = []
-    for i, r in enumerate(rows, 1):
+    # 先显示核对异常，序号仍对应原始次序。
+    priority = {"err": 0, "warn": 1, "dim": 2, "ok": 3}
+    for i, r in sorted(enumerate(rows, 1), key=lambda pair: priority[_verdict(pair[1])[0]]):
         cls, text, why = _verdict(r)
         note = _txt(notes.get(r.get("id"))).strip() or why
         new_path = _txt(r.get("new_path")).strip()
@@ -390,10 +391,8 @@ def build_check_report_html(payload: dict, warnings: list, *,
     for s in skipped:
         if isinstance(s, dict) and s.get("id") is not None and s.get("step") in notes:
             notes[s["step"]].setdefault(s["id"], _txt(s.get("reason")))
-    skipped_rows = 0
-    for r in rows:
-        if _txt(r.get("run_status")).strip() in ("dup_skipped", "rename_skipped", "rename_failed", "check_fail", "check_review"):
-            skipped_rows += 1
+    # 核对异常和改名失败并不排除金额，只有副本和被排除的材料不计入。
+    skipped_rows = sum(r.get("run_status") == "dup_skipped" or bool(r.get("discarded")) for r in rows)
 
     # 查重口径：扫描期归并的副本（rows[].dup_paths）+ 本步剔除的重复件。
     scan_copies = sum(len(r.get("dup_paths") or []) for r in rows)
@@ -428,57 +427,25 @@ def build_check_report_html(payload: dict, warnings: list, *,
             upper = _txt(_amount_upper(_num(total))).strip()
         except Exception:  # pragma: no cover - 装饰性
             upper = ""
-    money_cells = []
-    if actions["check"]:
-        money_cells.extend([
-            ("核对通过", f"{passed} 张", "ok"),
-            ("核对不符", f"{failed} 张", "warn" if failed else "dim"),
-            ("待确认", f"{review} 张", "warn" if review else "dim"),
-            ("无法判定", f"{unknown} 张", "dim"),
-        ])
-    if actions["dedup"]:
-        money_cells.append(("查重剔除", f"{copies} 份", "dim"))
+    kv = []
     if actions["rename"]:
-        money_cells.extend([
-            ("重命名成功", f"{int(_num(rn.get('renamed')))} 张", "ok"),
-            ("重命名跳过", f"{int(_num(rn.get('skipped')))} 张", "dim"),
-            ("重命名失败", f"{int(_num(rn.get('failed')))} 张", "warn"),
-        ])
-    if actions["merge"]:
-        money_cells.append(("合并页数", f"{int(_num(mg.get('page_count')))} 页", "ok"))
-    kv = [("处理", f"选中 {len(rows)} 张")]
-    if actions["dedup"]:
-        kv.append(("查重", f"代表件 {reps} 张 · 剔除副本 {copies} 份"))
-    if actions["check"]:
-        kv.append(("核对", f"通过 {passed} · 不符 {failed} · 待确认 {review} · 无法判定 {unknown}"))
-    if actions["rename"]:
-        kv.append(("重命名", f"成功 {int(_num(rn.get('renamed')))} · 跳过 {int(_num(rn.get('skipped')))} · 失败 {int(_num(rn.get('failed')))}"
-                             + (f"（{'修改原件' if mode == 'inplace' else '复制原件'}）" if mode else "")))
+        kv.append(("重命名方式", "修改原件" if mode == "inplace" else "复制原件"))
+    if upper:
+        kv.append(("大写金额", _e(upper)))
     if actions["merge"]:
         kv.append(("合并", f"{_e(_short(mg.get('merged_path'), 60))} · {int(_num(mg.get('page_count')))} 页"
                    if mg.get("merged_path") else "没有生成合并文件"))
     kv.append(("输出目录", _e(out_dir) if out_dir else _DASH))
     if elapsed:
         kv.append(("耗时", f"{_num(elapsed) / 1000:.2f} 秒" if _num(elapsed) > 1000 else f"{int(_num(elapsed))} 毫秒"))
-    summary_body = (
-        R.money_strip(
-            "本次处理汇总",
-            f"共 {len(rows)} 张（含被跳过 / 剔除的行）",
-            money_cells,
-            "票面金额合计（大写）",
-            _e(upper) if upper else _DASH,
-        )
-        + _kv_rows(kv)
-    )
-
-    # ── 各 section ──
-    body = '<section class="kpis" id="kpis"></section>' + _panel("概要", summary_body)
+    body = _panel("处理概要", _kv_rows(kv))
+    if actions["check"]:
+        body += _panel("核对明细", _detail_table(rows, total, skipped_rows, notes["check"]),
+                       "核对不符和待确认的发票仍参与后续处理，请在报销前核实。" if failed or review else
+                       "未填写抬头或税号，本次未核对。" if unknown else "按预设的购买方名称或税号核对。")
     if actions["dedup"]:
         body += _panel("查重结果", _dup_section(rows, dup_warns, notes["dedup"]),
                        "同一张票只留一份代表件，副本不参与后续处理")
-    if actions["check"]:
-        body += _panel("核对明细", _detail_table(rows, total, skipped_rows, notes["check"]),
-                       "结论取抬头 / 税号与预设的比对结果")
     if actions["rename"]:
         body += _panel("重命名结果", _rename_table(rows, notes["rename"]))
     if actions["merge"]:
@@ -489,30 +456,25 @@ def build_check_report_html(payload: dict, warnings: list, *,
     if alerts:
         body += _panel("警告与异常", _alert_section(alerts, len(dup_warns) if actions["dedup"] else 0))
 
-    chips = [
-        ["运行号", _e(run_id[:8] if run_id else "—")],
-        ["处理张数", f"{len(rows)} 张"],
-    ]
-    if actions["dedup"]:
-        chips.extend([["代表件", f"{reps} 张"], ["剔除副本", f"{copies} 份"]])
-    if actions["rename"] and mode:
-        chips.append(["重命名", "修改原件" if mode == "inplace" else "复制原件"])
-    if actions["merge"] and mg.get("merged_path"):
-        chips.append(["合并", f"{int(_num(mg.get('page_count')))} 页"])
+    chips = []
 
     kpi_cards = [
         {"lab": "处理张数", "count": len(rows), "unit": "张",
          "sub": "本次选中", "color": pal["accent"]},
     ]
     if actions["check"]:
-        kpi_cards.extend([
-        {"lab": "核对通过", "count": passed, "unit": "张",
-         "sub": "抬头 / 税号与预设一致", "color": pal["ok"]},
-        {"lab": "待确认", "count": review, "unit": "张",
-         "sub": "有字段没读出来，请人工看", "color": pal["warn"]},
-        {"lab": "解析失败", "count": unknown, "unit": "张",
-         "sub": "未设预设或无法判定", "color": pal["muted"]},
-        ])
+        if failed or passed or review:
+            kpi_cards.extend([
+                {"lab": "核对不符", "count": failed, "unit": "张",
+                 "sub": "请核实抬头或税号" if failed else "未发现不符", "color": pal["err"], "cls": "attention" if failed else ""},
+                {"lab": "待确认", "count": review, "unit": "张",
+                 "sub": "请检查票面字段" if review else "无待确认项", "color": pal["warn"], "cls": "attention" if review else ""},
+                {"lab": "核对通过", "count": passed, "unit": "张",
+                 "sub": "与核对预设一致", "color": pal["ok"]},
+            ])
+        if unknown:
+            kpi_cards.append({"lab": "未核对", "count": unknown, "unit": "张",
+                              "sub": "请填写抬头或税号", "color": pal["warn"]})
     if actions["dedup"]:
         kpi_cards.append(
         {"lab": "查重剔除副本数", "count": copies, "unit": "份",
@@ -528,17 +490,13 @@ def build_check_report_html(payload: dict, warnings: list, *,
          "sub": "本次参与处理", "color": pal["accent_soft"]})
 
     subtitle = f"本次处理 {len(rows)} 张"
-    if actions["dedup"]:
-        subtitle += f" · 剔除副本 {copies} 份"
     if actions["check"]:
-        subtitle += f" · 核对通过 {passed} · 待确认 {review}"
-    if actions["rename"]:
-        subtitle += f" · 重命名成功 {int(_num(rn.get('renamed')))}"
+        if failed or passed or review:
+            subtitle += f" · 核对不符 {failed} · 待确认 {review} · 通过 {passed}"
+        if unknown:
+            subtitle += f" · 未核对 {unknown} 张（未填写抬头或税号）"
     if actions["merge"]:
-        subtitle += f" · 合并 {int(_num(mg.get('page_count')))} 页"
-    subtitle += f" · 合计 {_money(total)}"
-    if out_dir:
-        subtitle += f" · 输出 {_short(out_dir, 40)}"
+        subtitle += f" · 合并 {int(_num(mg.get('page_count')))} 页" if mg.get("merged_path") else " · 未生成合并文件"
 
     js_payload = {"palette": pal, "chips": chips, "kpiCards": kpi_cards}
     payload_json = json.dumps(js_payload, ensure_ascii=False,

@@ -12,7 +12,7 @@
    既不会互相覆盖，也不污染桌面；
 2. 经 `/preview/<子目录>/<文件>` 静态挂载，前端 `window.open` 直接打开；
 3. 页面里注入一个浮动工具条：
-   * 「保存到本地」→ POST `/api/preview/save` → 复制到桌面输出目录；
+   * 「保存到本地」→ POST `/api/preview/save` → 复制到本次选择的输出目录；
    * 「打印 / 存为 PDF」→ 浏览器原生打印（打印时工具条自动隐藏）；
 4. 报告持久保存；服务启动时只复制旧临时目录里的历史报告，不自动清理。
 
@@ -25,6 +25,8 @@ import re
 import shutil
 import tempfile
 import time
+from collections import OrderedDict
+from threading import Lock
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
@@ -47,6 +49,15 @@ URL_PREFIX = "/preview"
 
 #: 最多保留的预览子目录数（按时间倒序，超出即删）
 _MAX_KEEP = 12
+
+# 只在当前服务里保留近期报告的上下文，避免把输出目录、原件路径带进分发的 HTML。
+_CONTEXTS: OrderedDict[str, dict] = OrderedDict()
+_CONTEXT_LOCK = Lock()
+
+
+def report_context(name: str) -> dict:
+    with _CONTEXT_LOCK:
+        return _CONTEXTS.get(name, {})
 
 
 # ─────────────────────────── 目录管理 ───────────────────────────
@@ -133,6 +144,8 @@ _FAVICON = ('<link rel="icon" type="image/svg+xml" href="/static/assets/favicon.
 
 _BAR = r"""
 <style>
+@media screen{body{padding-bottom:96px}html{scroll-padding-bottom:96px}}
+#btn-print{display:none!important}
 #__wb_bar{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:2147483000;
   display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:999px;
   background:rgba(12,20,36,.93);border:1px solid rgba(255,255,255,.14);
@@ -149,13 +162,14 @@ _BAR = r"""
 #__wb_bar button:disabled{opacity:.6;cursor:default}
 #__wb_bar .wb-msg{color:#6EE7B7;max-width:min(46vw,460px);overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:780px){#__wb_bar .wb-tip{display:none}}
 @media print{#__wb_bar{display:none!important}}
 </style>
 <div id="__wb_bar">
-  <span class="wb-tip">__LABEL__ · 已保存到报告目录</span>
+  <span class="wb-tip">__LABEL__</span>
   <button id="__wb_save">保存到本地</button>
   <button id="__wb_print">打印 / 存为 PDF</button>
-  <span class="wb-msg" id="__wb_msg"></span>
+  <span class="wb-msg" id="__wb_msg" role="status"></span>
 </div>
 <script>
 (function () {
@@ -171,16 +185,21 @@ _BAR = r"""
   });
   window.addEventListener('afterprint', function () { document.title = title; });
   if (prt) prt.onclick = function () { window.print(); };
+  if (location.protocol === 'file:') {
+    btn.remove();
+    return;
+  }
   if (!btn) return;
   btn.onclick = function () {
     var old = btn.textContent;
     btn.disabled = true; btn.textContent = '保存中…'; msg.textContent = '';
     fetch('/api/preview/save', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: NAME, out_sub: SUB })
+      body: JSON.stringify({ name: NAME, out_sub: SUB, configured: __CONFIGURED__ })
     }).then(function (r) { return r.json(); }).then(function (d) {
       if (d && d.ok) { btn.textContent = '已保存 ✓'; msg.textContent = d.path || ''; }
       else { btn.disabled = false; btn.textContent = old; msg.textContent = (d && d.error) || '保存失败'; }
+      msg.title = msg.textContent;
     }).catch(function (e) {
       btn.disabled = false; btn.textContent = old; msg.textContent = '保存失败：' + e.message;
     });
@@ -201,7 +220,8 @@ def _html_str(s: str) -> str:
             .replace(">", "&gt;").replace('"', "&quot;"))
 
 
-def decorate(path: str, *, label: str, out_sub: str) -> str:
+def decorate(path: str, *, label: str, out_sub: str, out_dir: str = "",
+             trip_request: dict | None = None) -> str:
     """给生成的 HTML 注入「保存 / 打印」浮动工具条（就地改写），返回同一路径。
 
     `path` 必须位于 PREVIEW_DIR 下 —— 保存接口要用的相对路径由此推出，调用方不必自己算。
@@ -215,7 +235,14 @@ def decorate(path: str, *, label: str, out_sub: str) -> str:
         return path
 
     rel = os.path.relpath(path, PREVIEW_DIR).replace(os.sep, "/")
-    bar = (_BAR.replace("__SAVE_NAME__", _js_str(rel))
+    configured = bool(out_dir and out_dir != _shared.default_out_dir(out_sub))
+    if configured or trip_request:
+        with _CONTEXT_LOCK:
+            _CONTEXTS[rel] = {"out_dir": out_dir, "trip": trip_request}
+            if len(_CONTEXTS) > 128:
+                _CONTEXTS.popitem(last=False)
+    bar = (_BAR.replace("__CONFIGURED__", "true" if configured else "false")
+               .replace("__SAVE_NAME__", _js_str(rel))
                .replace("__SAVE_SUB__", _js_str(out_sub))
                .replace("__LABEL__", _html_str(label)))
     # 图标：预览页同源，直接引主程序挂载的 /static 资源
@@ -241,10 +268,9 @@ def decorate(path: str, *, label: str, out_sub: str) -> str:
 
 @router.post("/save")
 async def save(payload: dict):
-    """把预览文件保存到「桌面 / <模块子目录>」。
+    """保存预览快照，优先使用明确指定的路径，其次使用生成报告时选择的目录。
 
-    前端只传预览文件的**相对路径**与目标子目录名；本接口负责还原干净文件名
-    （去掉预览目录层级、必要时加序号避免覆盖）后复制。
+    目标已存在时递增序号，不覆盖已有文件。
     """
     p = payload or {}
     raw = (p.get("name") or "").strip().replace("\\", "/")
@@ -258,7 +284,11 @@ async def save(payload: dict):
                             status_code=404)
 
     out_sub = (p.get("out_sub") or "发票处理输出").strip()
-    out_dir = (p.get("out_dir") or "").strip() or _shared.default_out_dir(out_sub)
+    out_dir = (p.get("out_dir") or report_context(raw).get("out_dir") or "").strip()
+    if not out_dir and p.get("configured"):
+        return JSONResponse({"ok": False, "error": "输出设置已过期，请返回工作台重新生成"},
+                            status_code=410)
+    out_dir = out_dir or _shared.default_out_dir(out_sub)
     try:
         os.makedirs(out_dir, exist_ok=True)
     except OSError as e:

@@ -36,7 +36,7 @@ import datetime
 import json
 import os
 
-from . import trainmap
+from . import route_map, trainmap
 from . import report_html as R
 from .config import _log_error, asset_path
 from .parse import _unique_path, amount_upper
@@ -162,22 +162,25 @@ def train_icon_svg(size=30, palette=None, *, front=False):
             % (body, line, glass, accent))
         vb, w, h = "0 0 64 64", size, size
     else:
+        # 银灰车身、深色窗带、金色腰线，前窗顺着长车鼻向下收窄。
         inner = (
-            '<path d="M6 24C6 15 11 12 20 12L74 12C93 12 108 20 117 32C108 44 93 52 74 52L20 52'
-            'C11 52 6 49 6 40Z" fill="%s" stroke="%s" stroke-width="3.4"/>'
-            '<path d="M16 20L68 20C80 20 90 24 97 30L97 34L16 34Z" fill="%s"/>'
-            '<rect x="6" y="38" width="110" height="4.6" fill="%s"/>'
-            '<circle cx="27" cy="53" r="5" fill="%s"/><circle cx="86" cy="53" r="5" fill="%s"/>'
-            % (body, line, glass, accent, wheel, wheel))
-        vb, w, h = "0 0 128 64", size * 2, size
+            '<path fill="#091c31" d="M5 41h117l-8 6H10z"/>'
+            '<path fill="#bdcddd" d="M3 12h68c18 0 26 4 37 11l17 10q8 4 23 6'
+            'q7 1 6 4-1 4-20 4H3Z"/>'
+            '<path fill="#f5fafc" d="M3 14h67c17 0 25 3 36 10l18 10q8 4 22 6H3Z"/>'
+            '<path fill="#132538" d="M3 18h74v11H3zM84 17q11 1 21 7l17 10-20-3q-9-3-18-14Z"/>'
+            '<path stroke="#8bacc7" stroke-width="2" d="M15 20v7m15-7v7m15-7v7m15-7v7"/>'
+            '<path fill="#dca330" d="M3 32h86q13 0 28 5l23 4-35-3-21-2H3Z"/>'
+            '<path fill="#768fa6" d="M3 41h93l44 5H3z"/>'
+            '<path stroke="#b4d3e8" stroke-width="2.5" d="M2 51h140"/>')
+        vb, w, h = "0 0 158 58", round(size * 2.72), size
     return ('<svg class="train-ic" viewBox="%s" width="%d" height="%d" '
             'xmlns="http://www.w3.org/2000/svg" aria-hidden="true">%s</svg>' % (vb, w, h, inner))
 
 
 def train_marker_datauri(palette=None):
     """地图上「列车行进」光点用的高铁车头贴图（data URI）。"""
-    svg = train_icon_svg(64, palette, front=True).replace(' class="train-ic"', "", 1)
-    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+    return vehicle_marker_datauri("train", palette)
 
 
 def air_icon_svg(size=30, palette=None):
@@ -216,11 +219,25 @@ def vehicle_icon_svg(mode, size=30, palette=None, *, front=False):
 
 
 def vehicle_marker_datauri(mode, palette=None):
-    """地图上「行进光点」用的交通工具贴图（data URI），按 mode 切换。"""
+    """巡航贴图朝上绘制，由 ECharts 沿弧线切线旋转。"""
     if mode == "air":
-        svg = air_icon_svg(64, palette).replace(' class="train-ic"', "", 1)
+        width = 76
+        shape = (
+            '<path fill="#f8fbff" stroke="#745034" stroke-width="1.8" stroke-linejoin="round" '
+            'd="M38 2Q44 6 44 24L44 37 74 62V69L44 56 42 85 54 95V99L38 95 '
+            '22 99V95L34 85 32 56 2 69V62L32 37 32 24Q32 6 38 2Z"/>'
+            '<path fill="#ffb454" d="M36 57h4v35l-2 5-2-5zM3 63l9-7-5 10-4 2zM73 63l-9-7 5 10 4 2z"/>'
+            '<path stroke="#244159" stroke-width="3" d="M34 19q4-4 8 0"/>')
     else:
-        svg = train_icon_svg(64, palette, front=True).replace(' class="train-ic"', "", 1)
+        width = 34
+        shape = (
+            '<path fill="#eef8ff" stroke="#123755" stroke-width="2" '
+            'd="M17 2C9 5 3 23 3 41V94Q3 98 8 98H26Q31 98 31 94V41C31 23 25 5 17 2Z"/>'
+            '<path fill="#163552" d="M8 37Q17 25 26 37L24 51H10Z"/>'
+            '<path stroke="#e7ac42" stroke-width="3" d="M7 47V96M27 47V96"/>'
+            '<path fill="#8aacbf" d="M11 59h12v20H11zM11 85h12v3H11z"/>')
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="100" '
+           f'viewBox="0 0 {width} 100">{shape}</svg>')
     return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
 
 
@@ -719,8 +736,6 @@ def _timeline_html(payload):
             sub.append(f'<span>乘客<i>{_esc(e["passenger"])}</i></span>')
         if e.get("id_no"):
             sub.append(f'<span class="id">证件<i>{_esc(e["id_no"])}</i></span>')
-        if e.get("invoice_no"):
-            sub.append(f'<span class="id">发票号码<i>{_esc(e["invoice_no"])}</i></span>')
         if e.get("ticket_no"):
             sub.append(f'<span class="id">电子客票号<i>{_esc(e["ticket_no"])}</i></span>')
         if e.get("invoice_date"):
@@ -763,8 +778,9 @@ def _detail_table_html(payload):
     mode = payload.get("mode") or "train"
     # 表头一页只有一个，混排时退到 'mixed' 的中性措辞；行内再逐条出图标与措辞
     head = ["序号", w(mode, "time"), w(mode, "from"), w(mode, "to"), w(mode, "no"),
-            w(mode, "seat"), "乘客", "里程", "金额", "发票号码"]
-    th = "".join(f'<th>{_esc(h)}</th>' for h in head)
+            w(mode, "seat"), "乘客", "里程", "金额"]
+    th = "".join(f'<th>{_esc(h)}</th>' for h in head[:-2])
+    th += "".join(f'<th class="num">{_esc(h)}</th>' for h in head[-2:])
     pal = payload.get("palette")
 
     trs = []
@@ -796,14 +812,13 @@ def _detail_table_html(payload):
             f'<td>{_esc(e.get("passenger") or "—")}</td>'
             f'<td class="num">{km}</td>'
             f'<td class="num"><span class="amt">￥{e.get("amount", 0):,.2f}</span>{tag}</td>'
-            f'<td class="inv">{_esc(e.get("invoice_no") or "—")}</td>'
             f'</tr>')
 
     foot = (f'<tfoot><tr><td colspan="8">合计 {m.get("count", 0)} 张'
             f'（正常车票 ￥{m.get("normal", 0):,.2f}'
             + (f' · 退票费 ￥{m.get("refund", 0):,.2f}' if m.get("refund") else "")
             + f'）</td><td class="num"><span class="amt">￥{m.get("total", 0):,.2f}</span></td>'
-            f'<td class="inv">{_esc(m.get("upper") or "")}</td></tr></tfoot>')
+            '</tr></tfoot>')
     return (f'<table class="dt"><thead><tr>{th}</tr></thead>'
             f'<tbody>{"".join(trs)}</tbody>{foot}</table>')
 
@@ -828,47 +843,37 @@ def _detail_note(payload):
 
 # ─────────────────────── 模板 ───────────────────────
 
-def _map_inset(payload):
-    """地图左下水域空白处的浮动「行程洞察」卡（顺带解决构图留白）。"""
-    k = payload["kpi"]
-    day_lab = w(payload.get("mode") or "train", "day")   # 乘车日 / 乘机日 / 出行日
-    rows = [
-        ("最常出发", k.get("top_from") or "—", f'{k.get("top_from_count", 0)} 次'),
-        ("最常到达", k.get("top_to") or "—", f'{k.get("top_to_count", 0)} 次'),
-        ("单程最长", k.get("longest") or "—", f'{_fmt_km(k.get("longest_km", 0))} km'),
-        ("出行天数", "", f'{k.get("days", 0)} 天'),
-    ]
-    body = "".join(
-        f'<div class="mi-row"><span>{_esc(a)}</span>'
-        + (f'<b>{_esc(b)}</b>' if b else f'<b class="dim">{_esc(day_lab)}</b>')
-        + f'<i>{_esc(c)}</i></div>'
-        for a, b, c in rows)
-    return ('<div class="map-inset"><div class="mi-t">行程洞察</div>' + body + '</div>')
-
-
 def _map_legend(payload):
-    """地图下方图例 —— **两种交通工具都出**，本页没有的那个压暗但保留。
-
-    ⚠️ 混排是常态（一趟出差既有火车又有飞机），只画当前页那一个图标的话，
-    另一半连线的图标含义就没有出处，等于半个图例说不清。
-    """
-    pal = payload["palette"]
-    modes = payload.get("modes") or ["train"]
-    counts = payload.get("modeCount") or {}
+    """只统计实际绘制的行程段，颜色与地图和距离条同步。"""
     caps = []
-    for m in trainmap.TRAIN_MODES:
-        ic = vehicle_icon_svg(m, 11, pal)
-        cnt = int(counts.get(m) or 0)
-        off = " off" if m not in modes else ""
-        caps.append(
-            f'<span class="cap-{m}{off}">{ic}{w(m, "vehicle")} = {w(m, "cruise")}'
-            f'（本页 {cnt} 段）</span>')
-    return (
-        '<div class="map-cap">'
-        + "".join(caps) +
-        f'<span><i style="background:{pal["map_dash"]}"></i>南海诸岛（含九段线）</span>'
-        '<span>可滚轮缩放 / 拖拽平移</span>'
-        '</div>')
+    for mode, title in (("train", "铁路"), ("air", "航空")):
+        count = sum(leg["mode"] == mode for leg in payload["journey"])
+        icon = vehicle_icon_svg(mode, 11, payload["palette"])
+        off = "" if count else " off"
+        caps.append(f'<span class="cap-{mode}{off}" title="本页 {count} 段">'
+                    f'{icon}{title} {count} 段</span>')
+    return '<div class="map-cap">' + "".join(caps) + '</div>'
+
+
+def map_panel(payload):
+    return (route_map.PANEL
+            .replace("__MAP_LEGEND__", _map_legend(payload))
+            .replace("__CRUISE__", w(payload.get("mode") or "train", "cruise")))
+
+
+def map_script(geojson, mode):
+    cruise = w(mode, "cruise")
+    # 本地站点目录仅作底图纹理。粗略取整并去重，与用户行程的站点标记分层。
+    index = trainmap.load_station_index()
+    lights = sorted({(round(lon, 1), round(lat, 1))
+                     for lat, lon, *_ in index["by_station"].values()
+                     if 73 <= lon <= 135 and 18 <= lat <= 54})
+    return (route_map.JS
+            .replace("__LIGHTS__", json.dumps(lights, separators=(",", ":")))
+            .replace("__DASH_NAME_JSON__", json.dumps(HTML_DASH_NAME, ensure_ascii=False))
+            .replace("__GEOJSON__", json.dumps(geojson, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/"))
+            .replace("__CRUISE_A__", cruise + "A")
+            .replace("__CRUISE_B__", cruise + "B"))
 
 
 # ─────────────── 模块专属样式（地图 / 巡航）───────────────
@@ -877,110 +882,31 @@ _MODULE_CSS = r"""
 /* ---------- 轻量版（无地图/图表）：明细单列铺开，避免右列大片留白 ---------- */
 .grid.solo{grid-template-columns:minmax(0,1fr)}
 
-/* ---------- 地图 ---------- */
-.map-panel{padding-bottom:12px}
-#map{width:100%;height:688px}
-.map-cap{display:flex;gap:18px;flex-wrap:wrap;color:var(--text-faint);font-size:11.5px;padding:2px 4px 6px}
-.map-cap i{display:inline-block;width:22px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
-.map-cap .cap-train,.map-cap .cap-air{display:inline-flex;align-items:center;gap:6px}
-/* 本页没有的那种交通工具：压暗保留 —— 图例要能解释另一种连线 */
-.map-cap .off{opacity:.42}
-
 /* 时间轴 / 图例里的高铁车头 */
 .train-ic{display:inline-block;vertical-align:-.14em;flex:none}
-.tl-head .train-ic{margin-right:-2px;opacity:.95;filter:drop-shadow(0 0 6px rgba(56,189,248,.4))}
+.tl-head .train-ic{margin-right:0;opacity:1}
 /* 明细表「车次 / 航班号」列的行内交通工具图标（逐条） */
 .dt .tr .train-ic{margin-right:5px;vertical-align:-.15em}
 
-/* 巡航指示：全图只有这一个高铁车头在跑，角标只说明「现在跑到第几段」 */
-#cruise{position:absolute;right:20px;top:72px;display:flex;align-items:center;gap:10px;
-  padding:7px 13px;border-radius:999px;background:rgba(9,15,29,.78);
-  border:1px solid var(--panel-border);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
-  font-size:12px;color:var(--text-dim);box-shadow:0 14px 34px -20px rgba(0,0,0,.95);
-  pointer-events:none;max-width:min(620px,calc(100% - 40px));transition:opacity .25s}
-#cruise.off{opacity:.4}
-#cruise b{color:var(--text);font-weight:700;font-size:12.5px;flex:none}
-#cruise .c-dim{color:var(--text-faint)}
-#cruise .c-run{display:inline-flex;align-items:center;gap:6px;color:var(--accent-soft);
-  font-size:11.5px;flex:none;letter-spacing:.6px}
-#cruise .c-run i{width:6px;height:6px;border-radius:50%;background:var(--accent);
-  box-shadow:0 0 8px 2px rgba(56,189,248,.7);animation:cpulse 1.6s ease-in-out infinite}
-@keyframes cpulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.3;transform:scale(.65)}}
-#cruise .c-seg{color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#cruise .c-km{color:var(--accent-soft);font-size:11.5px;flex:none}
-
-/* 地图空白区（西南海域）的浮动洞察卡 */
-.map-inset{position:absolute;left:22px;bottom:66px;width:238px;padding:13px 15px;border-radius:14px;
-  background:rgba(9,15,29,.74);border:1px solid var(--panel-border);
-  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
-  box-shadow:0 16px 40px -22px rgba(0,0,0,.95);pointer-events:none}
-.map-inset .mi-t{font-size:11.5px;color:var(--text-faint);letter-spacing:1.4px;margin-bottom:9px;
-  display:flex;align-items:center;gap:7px}
-.map-inset .mi-t::before{content:"";width:3px;height:11px;border-radius:2px;background:var(--accent)}
-.mi-row{display:flex;align-items:baseline;gap:8px;font-size:12.5px;padding:3.5px 0}
-.mi-row span{color:var(--text-faint);flex:none;width:52px;font-size:11.5px}
-.mi-row b{color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mi-row b.dim{color:var(--text-dim);font-weight:500}
-.mi-row i{margin-left:auto;font-style:normal;color:var(--accent-soft);font-size:11.5px;flex:none}
-
-/* 地图尺寸自适应（通用尺寸规则在 report_html 的共享媒体查询里） */
-@media (max-width:1280px){ #map{height:560px} }
-@media (max-width:760px){
-  .map-inset{width:196px;left:14px;bottom:60px;padding:11px 12px}
-  #cruise{right:12px;top:64px;gap:7px;padding:6px 10px;font-size:11px;max-width:calc(100% - 24px)}
-  #cruise .c-km{display:none}
-  .mi-row{font-size:11.5px}
-  #map{height:430px}
-}
 """
 
 
 # ─────────────── 页面主体 ───────────────
 
-# ── 图表区：地图 + 三张分析图 ──
+# ── 图表区：线路和城市排行 ──
 # 仅在「内嵌地图」时拼入；关闭地图时整段省略（避免空 div 与多余的 ECharts 依赖）。
 _BODY_CHARTS = r"""
-  <section class="grid">
-    <div class="col">
-      <div class="panel map-panel no-print">
-        <div class="panel-head">
-          <h2>行程流转地图</h2>
-          <div class="tools">
-            <button class="btn on" id="btn-flow">__CRUISE__</button>
-            <button class="btn on" id="btn-label">站名标签</button>
-            <button class="btn" id="btn-reset">重置视图</button>
-          </div>
-        </div>
-        <div id="map"></div>
-        <div id="cruise"></div>
-        __MAP_INSET__
-        __MAP_LEGEND__
-      </div>
-    </div>
-
-    <div class="col">
+  <section class="grid" style="margin-top:18px;grid-template-columns:repeat(auto-fit,minmax(min(410px,100%),1fr))">
       <div class="panel no-print">
         <div class="panel-head"><h2>高频线路 Top</h2></div>
         <div id="chartRoute" class="chart"></div>
       </div>
       <div class="panel no-print">
         <div class="panel-head"><h2>城市到访排行</h2></div>
-        <div id="chartCity" class="chart sm"></div>
+        <div id="chartCity" class="chart"></div>
       </div>
-    </div>
   </section>
 
-  <section class="panel no-print" style="margin-top:18px">
-    <div class="panel-head"><h2>出行时间分布</h2></div>
-    <div id="chartDist" class="chart md"></div>
-  </section>
-"""
-
-#: 里程概览面板（ECharts）—— 关地图时一并省略
-_KM_PANEL = r"""      <div class="panel no-print">
-        <div class="panel-head"><h2>里程概览</h2></div>
-        <div id="chartKm" class="chart sm"></div>
-      </div>
 """
 
 # ── 明细区：行程时间轴 / 报销明细表（行程单主体，永远存在）──
@@ -1002,228 +928,13 @@ _BODY_DETAIL = r"""
         <div class="det-note">__DETAIL_NOTE__</div>
       </div>
     </div>
-    <div class="col">
-__KM_PANEL__    </div>
   </section>
 """
 
 
 # ─────────────── 模块脚本（地图 + 图表）───────────────
 
-_APP_JS = r"""
-const GEO = __GEOJSON__;
-
-/* ================= 地图 ================= */
-echarts.registerMap('china_full', GEO);
-const mapChart = echarts.init($('#map'), null, {renderer: 'canvas'});
-const maxRouteCnt = Math.max(1, ...P.routes.map(r => r.count));
-const maxVisit = Math.max(1, ...P.stations.map(s => s.count));
-const routeColor = r => r > .66 ? pal.route_hi : (r > .3 ? pal.route_mid : pal.route_lo);
-
-/* 静态行程网：线细一档、辉光收一档 —— 密集区（京津石）靠「细线 + 弱辉光」拉开层次 */
-const flowData = P.routes.map(r => ({
-  coords: r.c, value: r.count, name: r.a + ' → ' + r.b,
-  extra: r.km + ' km',
-  lineStyle: {color: routeColor(r.ratio), width: .9 + 2.6 * Math.pow(r.ratio, .9),
-              opacity: .4 + .4 * r.ratio, curveness: .26, cap: 'round',
-              shadowColor: 'rgba(56,189,248,.35)', shadowBlur: 2.5 + 3.5 * r.ratio}
-}));
-
-/* ================= 单车巡航 =================
-   全图只保留「一个」行进光点：按出行顺序，一段跑完接下一段，循环往复。
-   每段时长按里程等比分配 —— 长段多跑一会儿、短段快过（段内始终匀速）。
-   两套 series 交替使用，是为了让 ECharts 每次都重建动画元素，否则中途换线不重启动画。
-   ⚠️ 光点贴图**逐段**取：跑火车段是高铁车头、跑航班段是飞机（P.markers），
-      混排行程里整页用同一个图标会把另一半画成错误的交通工具。 */
-const journey = P.journey || [];
-const segN = journey.length;
-const totalKm = journey.reduce((s, x) => s + (x.km || 0), 0) || 1;
-const cruiseSpan = Math.min(42, Math.max(14, segN * .85));   // 跑完一轮的目标秒数
-const cruiseSpeed = totalKm / cruiseSpan;                     // km/秒（观感速度，非真实车速）
-const segPeriod = km => Math.min(2.8, Math.max(.45, (km || 40) / cruiseSpeed));
-const CRUISE_SERIES = ['__CRUISE_A__', '__CRUISE_B__'];
-let jIdx = 0, jTimer = null, jOn = true, jFlip = 0;
-
-function cruiseHTML(){
-  const el = $('#cruise');
-  if (!el) return;
-  if (!segN) { el.innerHTML = '<span class="c-dim">本次行程不足以生成巡航</span>'; return; }
-  const s = journey[jIdx] || {};
-  el.innerHTML =
-    '<span class="c-run"><i></i>' + (s.cruise || '__CRUISE__') + '</span>' +
-    '<b>' + (jIdx + 1) + '<span class="c-dim"> / ' + segN + '</span></b>' +
-    '<span class="c-seg">' + (s.train || '__NO_UNKNOWN__') + '　' + (s.a || '?') + ' → ' + (s.b || '?') + '</span>' +
-    '<span class="c-km">' + (s.km != null ? fmt(s.km, 0) + ' km' : '') + (s.date ? '　' + s.date : '') + '</span>';
-}
-
-function cruiseStop(){
-  clearTimeout(jTimer); jTimer = null;
-  const off = {data: [], effect: {show: false}};
-  mapChart.setOption({series: [{name: CRUISE_SERIES[0], ...off},
-                               {name: CRUISE_SERIES[1], ...off}]});
-  $('#cruise').classList.add('off');
-}
-
-function cruiseTo(i){
-  if (!segN || !jOn) return;
-  jIdx = ((i % segN) + segN) % segN;
-  const s = journey[jIdx], T = segPeriod(s.km);
-  jFlip ^= 1;
-  const on = CRUISE_SERIES[jFlip], off = CRUISE_SERIES[jFlip ^ 1];
-  mapChart.setOption({series: [
-    {name: off, data: [], effect: {show: false}},
-    {name: on, data: [{
-        coords: s.c, value: s.km, name: s.a + ' → ' + s.b, kind: 'journey',
-        extra: (s.train ? s.train + ' · ' : '') + (s.pax ? s.pax + ' · ' : '') +
-               (s.date || '') + ' · ' + fmt(s.km, 0) + ' km',
-        lineStyle: {color: pal.route_flow, width: 2.2, opacity: 1, curveness: .26,
-                    cap: 'round', shadowColor: 'rgba(56,189,248,.9)', shadowBlur: 12}}],
-     effect: {show: true, period: T, trailLength: .3,
-              symbol: 'image://' + ((P.markers && P.markers[s.mode]) || P.trainMarker),
-              symbolSize: 15, color: pal.route_flow}}
-  ]});
-  cruiseHTML();
-  clearTimeout(jTimer);
-  jTimer = setTimeout(() => cruiseTo(jIdx + 1), T * 1000 + 60);
-}
-const stationData = P.stations.map(s => ({
-  name: s.name, value: [s.lon, s.lat, s.count],
-  city: s.city,
-  symbolSize: 3.2 + 6.6 * Math.sqrt(s.count / maxVisit)
-}));
-/* 站名标签：候选前 10 个高频站，重叠时由 ECharts 自动让位；其余靠 hover 看 */
-const labelData = P.stations.slice(0, 10).map(s => ({
-  name: s.name, value: [s.lon, s.lat, s.count], city: s.city
-}));
-
-function mapOption(){
-  return {
-    backgroundColor: 'transparent',
-    /* 入场动画（首次渲染 / 重置视图）保留 900ms，看起来有生气；
-       但「更新动画」必须归零 —— 漫游（滚轮缩放 / 拖拽平移）与每秒一次的巡航
-       setOption 都会触发 series 的位置更新，只要它走补间，线条与圆点就会一路
-       追不上底图，松手后还要几秒才慢慢对齐（实测：归零后错位像素 20.7% → 1.1%）。 */
-    animationDuration: 900,
-    animationDurationUpdate: 0,
-    animationEasing: 'cubicOut',
-    animationEasingUpdate: 'linear',
-    tooltip: {
-      trigger: 'item', confine: true,
-      backgroundColor: 'rgba(10,16,30,.94)', borderColor: pal.panel_border, borderWidth: 1,
-      padding: [10, 13], textStyle: {color: pal.text, fontSize: 12.5},
-      extraCssText: 'border-radius:12px;box-shadow:0 14px 40px rgba(0,0,0,.6);backdrop-filter:blur(8px)',
-      formatter: p => {
-        if (p.seriesType === 'effectScatter' || p.seriesType === 'scatter') {
-          const v = p.value || [];
-          return '<b style="color:' + pal.accent_soft + '">' + p.name + '</b>' +
-                 (p.data && p.data.city ? '<br><span style="color:' + pal.text_dim + '">城市：' + p.data.city + '</span>' : '') +
-                 '<br>到访 <b>' + (v[2] || 0) + '</b> 次';
-        }
-        if (p.seriesType === 'lines') {
-          if (p.data && p.data.kind === 'journey') {
-            return '<b style="color:' + pal.accent_soft + '">' + p.name + '</b>' +
-                   '<br><span style="color:' + pal.text_dim + '">正在行进 · ' +
-                   (p.data.extra || '') + '</span>';
-          }
-          return '<b style="color:' + pal.accent_soft + '">' + (p.data.name || p.name) + '</b>' +
-                 '<br><span style="color:' + pal.text_dim + '">乘坐 ' + (p.value || 0) + ' 次 · ' +
-                 (p.data.extra || '') + '</span>';
-        }
-        return p.name || '';
-      }
-    },
-    geo: {
-      map: 'china_full', roam: true, zoom: 1.0, silent: false,
-      layoutCenter: ['50%', '50%'], layoutSize: '100%',
-      scaleLimit: {min: .7, max: 12},
-      itemStyle: {
-        areaColor: pal.map_fill, borderColor: pal.map_border, borderWidth: .75,
-        shadowColor: 'rgba(34,211,238,.30)', shadowBlur: 14, shadowOffsetY: 2
-      },
-      emphasis: {
-        itemStyle: {areaColor: '#1B2C4C', borderColor: '#5B8FD6', borderWidth: 1.1,
-                    shadowColor: 'rgba(34,211,238,.55)', shadowBlur: 20},
-        label: {show: true, color: pal.text, fontSize: 12, fontWeight: 600,
-                textShadowColor: '#000', textShadowBlur: 6}
-      },
-      select: {disabled: true},
-      label: {show: false},
-      regions: [{
-        name: __DASH_NAME_JSON__,
-        itemStyle: {areaColor: pal.map_dash, borderColor: pal.map_dash, borderWidth: 0, shadowBlur: 0},
-        emphasis: {itemStyle: {areaColor: '#BCD0EC', borderColor: '#BCD0EC'}, label: {show: false}}
-      }]
-    },
-    series: [
-      {name: '线路', type: 'lines', coordinateSystem: 'geo', zlevel: 2,
-       polyline: false, silent: false, data: flowData,
-       lineStyle: {curveness: .26}, progressive: 0},
-      {name: '__CRUISE_A__', type: 'lines', coordinateSystem: 'geo', zlevel: 7, silent: true,
-       polyline: false, data: [],
-       effect: {show: false, period: 1.4, trailLength: .3,
-                symbol: 'image://' + P.trainMarker,
-                symbolSize: 15, color: pal.route_flow},
-       lineStyle: {curveness: .26}},
-      {name: '__CRUISE_B__', type: 'lines', coordinateSystem: 'geo', zlevel: 7, silent: true,
-       polyline: false, data: [],
-       effect: {show: false, period: 1.4, trailLength: .3,
-                symbol: 'image://' + P.trainMarker,
-                symbolSize: 15, color: pal.route_flow},
-       lineStyle: {curveness: .26}},
-      {name: '车站', type: 'effectScatter', coordinateSystem: 'geo', zlevel: 3,
-       rippleEffect: {brushType: 'stroke', scale: 1.45, period: 5},
-       itemStyle: {color: pal.station, borderColor: pal.station_ring, borderWidth: 1.6,
-                   shadowColor: 'rgba(255,194,77,.8)', shadowBlur: 7},
-       labelLayout: {hideOverlap: true},
-       data: stationData},
-      {name: '站名', type: 'scatter', coordinateSystem: 'geo', zlevel: 6,
-       symbolSize: 1, silent: true,
-       /* ⚠️ 不能用 itemStyle.opacity:0 —— ECharts 的 label 会继承它，导致站名一起变透明。
-          这里用 transparent 填充让圆点不可见、但保持 opacity:1，标签才出得来。 */
-       itemStyle: {color: 'transparent'},
-       label: {show: true, position: 'right', distance: 6, align: 'left', color: pal.text,
-               fontSize: 12, fontWeight: 600, textShadowColor: 'rgba(0,0,0,.95)',
-               textShadowBlur: 6, formatter: p => p.name},
-       /* hideOverlap 按数据顺序保留「到访最多」的站，密集区其余自动让位 */
-       labelLayout: {hideOverlap: true},
-       data: labelData}
-    ]
-  };
-}
-mapChart.setOption(mapOption());
-cruiseTo(0);
-
-/* 漫游性能：地图那层青色外发光是 34 个省多边形各带一遍 14px 阴影模糊，拖拽/缩放时
-   每帧都要重算，是掉帧的主要来源之一（实测拖拽帧率 60 → 31）。漫游期间先摘掉，
-   停手 260ms 再装回来，肉眼几乎察觉不到，手感却跟手得多。 */
-let roamIdle = null;
-mapChart.on('georoam', function(){
-  if (!roamIdle) {
-    mapChart.setOption({geo: {itemStyle: {shadowBlur: 0, shadowColor: 'rgba(0,0,0,0)'}}});
-  }
-  clearTimeout(roamIdle);
-  roamIdle = setTimeout(function(){
-    roamIdle = null;
-    mapChart.setOption({geo: {itemStyle: {shadowBlur: 14, shadowColor: 'rgba(34,211,238,.30)'}}});
-  }, 260);
-});
-
-/* 工具栏 */
-let labelOn = true;
-$('#btn-flow').onclick = function(){
-  jOn = !jOn; this.classList.toggle('on', jOn);
-  if (jOn) cruiseTo(jIdx); else cruiseStop();
-};
-$('#btn-label').onclick = function(){
-  labelOn = !labelOn; this.classList.toggle('on', labelOn);
-  mapChart.setOption({series: [{name: '站名', label: {show: labelOn}}]});
-};
-$('#btn-reset').onclick = function(){
-  mapChart.setOption(mapOption(), true);
-  jFlip = 0;
-  if (jOn) cruiseTo(jIdx); else cruiseStop();
-};
-
+_CHART_JS = r"""
 /* ================= 高频线路 ================= */
 (function(){
   const d = P.topRoutes.slice().reverse();
@@ -1280,73 +991,6 @@ $('#btn-reset').onclick = function(){
   });
 })();
 
-/* ================= 出行时间分布 ================= */
-(function(){
-  const d = P.dateDist;
-  if (!d.length) { $('#chartDist').innerHTML = '<div class="empty">暂无可用日期数据</div>'; return; }
-  echarts.init($('#chartDist')).setOption({
-    backgroundColor: 'transparent',
-    grid: {left: 8, right: 14, top: 30, bottom: 6, containLabel: true},
-    legend: {right: 0, top: 0, textStyle: {color: pal.text_dim, fontSize: 11.5}, icon: 'roundRect',
-             itemWidth: 12, itemHeight: 8, data: ['出行次数', '里程(km)']},
-    tooltip: {trigger: 'axis',
-      backgroundColor: 'rgba(10,16,30,.94)', borderColor: pal.panel_border,
-      textStyle: {color: pal.text, fontSize: 12}},
-    xAxis: {type: 'category', data: d.map(x => x.label),
-      axisLine: {lineStyle: {color: pal.panel_border}}, axisTick: {show: false},
-      axisLabel: {color: pal.text_faint, fontSize: 10.5, interval: 'auto', rotate: d.length > 14 ? 38 : 0}},
-    yAxis: [
-      {type: 'value', name: '次', nameTextStyle: {color: pal.text_faint, fontSize: 11},
-       axisLabel: {color: pal.text_faint, fontSize: 11}, splitLine: {lineStyle: {color: 'rgba(255,255,255,.06)'}}},
-      {type: 'value', name: 'km', nameTextStyle: {color: pal.text_faint, fontSize: 11},
-       axisLabel: {color: pal.text_faint, fontSize: 11}, splitLine: {show: false}}
-    ],
-    series: [
-      {name: '出行次数', type: 'bar', data: d.map(x => x.trips), barMaxWidth: 54,
-       itemStyle: {borderRadius: [6, 6, 0, 0],
-         color: new echarts.graphic.LinearGradient(0, 0, 0, 1,
-           [{offset: 0, color: pal.accent_soft}, {offset: 1, color: 'rgba(56,189,248,.30)'}])}},
-      {name: '里程(km)', type: 'line', yAxisIndex: 1, data: d.map(x => x.km),
-       smooth: 0.25, smoothMonotone: 'x', symbolSize: 7, symbol: 'circle',
-       lineStyle: {width: 2.4, color: pal.accent2, shadowColor: 'rgba(34,211,238,.7)', shadowBlur: 12},
-       itemStyle: {color: pal.accent2, borderColor: '#0B1220', borderWidth: 2},
-       areaStyle: {color: new echarts.graphic.LinearGradient(0, 0, 0, 1,
-         [{offset: 0, color: 'rgba(34,211,238,.18)'}, {offset: 1, color: 'rgba(34,211,238,0)'}])}}
-    ]
-  });
-})();
-
-/* ================= 里程概览 ================= */
-(function(){
-  const k = P.kpi;
-  const items = [
-    {name: '总里程', v: k.km},
-    {name: '单段最长', v: k.max_route_km},
-    {name: '平均每段', v: k.avg_km}
-  ];
-  const maxv = Math.max(1, ...items.map(x => x.v));
-  echarts.init($('#chartKm')).setOption({
-    backgroundColor: 'transparent',
-    grid: {left: 8, right: 56, top: 6, bottom: 4, containLabel: true},
-    animationDuration: 1000, animationDelay: i => i * 80,
-    tooltip: {trigger: 'axis', axisPointer: {type: 'shadow'},
-      backgroundColor: 'rgba(10,16,30,.94)', borderColor: pal.panel_border,
-      textStyle: {color: pal.text, fontSize: 12},
-      formatter: p => '<b>' + p[0].name + '</b><br>' + fmt(p[0].value) + ' km'},
-    xAxis: {type: 'value', show: false, max: maxv * 1.28},
-    yAxis: {type: 'category', data: items.map(x => x.name).reverse(),
-      axisLine: {show: false}, axisTick: {show: false},
-      axisLabel: {color: pal.text_dim, fontSize: 12}},
-    series: [{
-      type: 'bar', data: items.map(x => x.v).reverse(), barWidth: 16,
-      itemStyle: {borderRadius: [0, 8, 8, 0],
-        color: new echarts.graphic.LinearGradient(0, 0, 1, 0,
-          [{offset: 0, color: 'rgba(139,123,240,.32)'}, {offset: 1, color: '#8B7BF0'}])},
-      label: {show: true, position: 'right', color: pal.text_dim, fontSize: 11.5,
-              formatter: p => fmt(p.value) + ' km'}
-    }]
-  });
-})();
 """
 
 
@@ -1364,7 +1008,6 @@ def render_html(payload, geojson, echarts_js, timeline_html, table_html, note_ht
         return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
 
     mode = payload.get("mode") or "train"
-    cruise = w(mode, "cruise")          # 列车巡航 / 航班巡航 / 行程巡航（按钮 + JS 系列名）
     title_default = w(mode, "title")    # 火车票行程单 / 机票行程单 / 行程单
     # 混排页的页头图标两个都摆（火车 + 飞机），单一交通工具页只摆那一个
     hero_modes = payload.get("modes") or [mode]
@@ -1374,8 +1017,7 @@ def render_html(payload, geojson, echarts_js, timeline_html, table_html, note_ht
         hero_icon = vehicle_icon_svg(hero_modes[0], 30, payload["palette"])
 
     detail = (_BODY_DETAIL
-              .replace("__GRID_CLASS__", "grid" if include_map else "grid solo")
-              .replace("__KM_PANEL__", _KM_PANEL if include_map else "")
+              .replace("__GRID_CLASS__", "grid solo")
               .replace("__MONEY_STRIP__", money_html)
               .replace("__TIMELINE__", timeline_html)
               .replace("__DETAIL_TABLE__", table_html)
@@ -1383,24 +1025,16 @@ def render_html(payload, geojson, echarts_js, timeline_html, table_html, note_ht
     body = detail
     app_js = "renderChips(P.chips);\nrenderKpis(P.kpiCards);\ninitReveal();\nbindDetailView();\n"
     if include_map:
-        body = (_BODY_CHARTS
-                .replace("__MAP_INSET__", _map_inset(payload))
-                .replace("__MAP_LEGEND__", _map_legend(payload))
-                .replace("__CRUISE__", cruise)) + detail
-        app_js += (_APP_JS
-                   .replace("__DASH_NAME_JSON__", json.dumps(HTML_DASH_NAME, ensure_ascii=False))
-                   .replace("__GEOJSON__", js_json(geojson))
-                   .replace("__CRUISE__", cruise)
-                   .replace("__CRUISE_A__", cruise + "A")
-                   .replace("__CRUISE_B__", cruise + "B")
-                   .replace("__NO_UNKNOWN__", w(mode, "no_unknown")))
+        body = map_panel(payload) + _BODY_CHARTS + detail
+        app_js += map_script(geojson, mode) + _CHART_JS
     return R.render_page(
         head_title=payload.get("title", title_default),
         palette=payload["palette"],
-        module_css=_MODULE_CSS,
+        module_css=_MODULE_CSS + (route_map.CSS if include_map else ""),
         hero_icon=hero_icon,
         title=payload.get("title", title_default),
-        subtitle=payload.get("subtitle", ""),
+        subtitle="", amount_text=payload.get("money", {}).get("upper", ""),
+        map_credit=_COMPLIANCE if include_map else "",
         body=body,
         footer_left=footer_left, footer_right=footer_right,
         app_js=app_js,
@@ -1431,22 +1065,12 @@ def build_trainmap_html(invoices, output_folder, *, palette=None,
     else:
         geojson, echarts_js = None, None
 
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    k = payload["kpi"]
-    m = payload["money"]
-    footer_left = (f'生成时间：{_esc(now)} &nbsp;|&nbsp; 由「报销助手」生成<br>'
-                   f'{_esc(_COMPLIANCE)}')
-    footer_right = (f'本次上传{w(pm, "ticket")} {m["count"]} 张（有效行程 {k["trips"]} 段） &nbsp;|&nbsp; '
-                    f'票面合计 ￥{m["total"]:,.2f}'
-                    f'<br>{_esc(_PRIVACY)}')
-
     doc = render_html(payload, geojson, echarts_js,
                       _timeline_html(payload),
                       _detail_table_html(payload),
                       _detail_note(payload),
                       _money_strip(payload),
-                      include_map=include_map,
-                      footer_left=footer_left, footer_right=footer_right)
+                      include_map=include_map)
 
     path = _unique_path(os.path.join(output_folder, filename or (w(pm, "title") + ".html")))
     with open(path, "w", encoding="utf-8") as f:

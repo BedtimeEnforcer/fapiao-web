@@ -4,6 +4,11 @@ const journeyChannel = typeof BroadcastChannel === 'function'
   ? new BroadcastChannel('fapiao-journey-updates') : null;
 
 if (journeyChannel) journeyChannel.onmessage = (event) => {
+  const report = event.data?.report;
+  if (report?.url?.startsWith('/preview/') && typeof wbRecords !== 'undefined') {
+    const record = wbRecords.find(item => item.url === report.previous);
+    if (record) Object.assign(record, {url:report.url, title:report.title});
+  }
   const saved = event.data?.row;
   if (!saved || !Number.isInteger(Number(saved.id))) return;
   if (typeof vault !== 'undefined') {
@@ -12,7 +17,7 @@ if (journeyChannel) journeyChannel.onmessage = (event) => {
       Object.assign(row, saved);
       if (state.mod === 'vault') vaultRenderTable();
       const drawer = document.getElementById('vaultJourneyDrawer');
-      if (drawer && Number(drawer.dataset.id) === Number(saved.id)) vaultOpenDetail(row);
+      if (drawer && !journeyDirty(drawer) && Number(drawer.dataset.id) === Number(saved.id)) vaultOpenDetail(row);
     }
   }
   if (typeof wb !== 'undefined') {
@@ -63,7 +68,9 @@ async function journeyAttachAirports(root) {
     const airport = group.querySelector('[data-air-airport]');
     const cityValue = group.querySelector('[data-jfield="' + group.dataset.airKey + '"]');
     const airportValue = group.querySelector('[data-jfield="' + (group.dataset.airKey === 'from_' ? 'from_airport' : 'to_airport') + '"]');
-    const oldCity = cityValue.value;
+    // 隐藏字段的 defaultValue 随 value 一起变化，级联菜单清空前要单独记住保存值。
+    const oldCity = cityValue.dataset.saved = cityValue.value;
+    const oldAirport = airportValue.dataset.saved = airportValue.value;
     const found = Object.entries(provinces).find(([, cities]) => Object.hasOwn(cities, oldCity));
     province.innerHTML = options(Object.keys(provinces), '选择省份');
     if (found) province.value = found[0];
@@ -84,9 +91,14 @@ async function journeyAttachAirports(root) {
     if (found) {
       city.value = oldCity;
       paintAirports();
-      airport.value = airportValue.value = [...airport.options].some((item) => item.value === airportValue.defaultValue)
-        ? airportValue.defaultValue : '';
+    } else if (oldCity) {
+      city.add(new Option(oldCity, oldCity, true, true));
+      cityValue.value = oldCity;
     }
+    if (oldAirport && ![...airport.options].some(item => item.value === oldAirport)) {
+      airport.add(new Option(oldAirport, oldAirport));
+    }
+    airport.value = airportValue.value = oldAirport;
   }
 }
 
@@ -136,16 +148,40 @@ function journeyFormUpdates(form) {
   return updates;
 }
 
+function journeyDirty(root) {
+  const form = root?.querySelector('.journey-editor');
+  return !!form && (form.dataset.saving === 'true'
+    || [...form.querySelectorAll('[data-jfield]')].some(input =>
+      input.value !== (input.dataset.saved ?? input.defaultValue)));
+}
+
+function journeyCanClose(root) {
+  if (!journeyDirty(root)) return true;
+  if (root.querySelector('[data-saving="true"]')) {
+    toast('正在保存行程，请稍候', 'info');
+    return false;
+  }
+  return confirm('行程修改还没有保存。要放弃本次修改吗？');
+}
+
 async function journeySave(row, form) {
   const identity = Number(row.vault_id || (row.stored_path ? row.id : 0));
   const payload = {
     ...(Number.isInteger(identity) && identity > 0 ? { id: identity } : { path: row.path }),
     updates: journeyFormUpdates(form),
   };
-  const { data } = await api('/api/vault/journey', {
-    method: 'POST', body: JSON.stringify(payload),
-  });
-  if (!data || data.ok !== true) throw new Error(data?.error || '保存失败，请稍后重试');
+  form.dataset.saving = 'true';
+  const fields = [...form.querySelectorAll('input:not(:disabled),select:not(:disabled)')];
+  fields.forEach(input => { input.disabled = true; });
+  let data;
+  try {
+    ({data} = await api('/api/vault/journey', {method:'POST', body: JSON.stringify(payload)}));
+    if (!data || data.ok !== true) throw new Error(data?.error || '保存失败，请稍后重试');
+    for (const input of form.querySelectorAll('[data-jfield]')) input.dataset.saved = input.value;
+  } finally {
+    delete form.dataset.saving;
+    fields.forEach(input => { input.disabled = false; });
+  }
   if (journeyChannel) journeyChannel.postMessage({ row: data.row });
   return data.row;
 }

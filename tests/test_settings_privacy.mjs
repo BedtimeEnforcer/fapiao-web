@@ -19,14 +19,19 @@ function context(edition, entries = {}) {
 
 const old = {
   'fapiao-check-expected': JSON.stringify({ name: '示例企业', tax: 'DEMO' }),
-  'fapiao-prefs-v1': JSON.stringify({ outDir: 'Z:/old-output', renameMode: 'inplace' }),
+  'fapiao-prefs-v1': JSON.stringify({ outDir: 'Z:/old-output', renameMode: 'copy' }),
 };
 const desktop = context('desktop', old);
 desktop.run('loadCheckExpected(); loadPrefs();');
 assert.equal(desktop.ctx.el.gExpName.value, '');
 assert.equal(desktop.ctx.el.gExpTax.value, '');
 assert.equal(desktop.run('sePrefs.outDir'), '');
+// 旧版选择复制，也不能覆盖便携版的原地改名默认值。用户在便携版明确选择的复制偏好应保留。
+assert.equal(desktop.run('sePrefs.renameMode'), 'inplace');
+assert.equal(desktop.store.get('fapiao-prefs-v1'), old['fapiao-prefs-v1']);
+desktop.run("sePrefs.renameMode = 'copy'; savePrefs(); loadPrefs();");
 assert.equal(desktop.run('sePrefs.renameMode'), 'copy');
+assert.equal(desktop.store.get('fapiao-prefs-v1'), old['fapiao-prefs-v1']);
 assert.equal(desktop.store.get('fapiao-check-expected'), old['fapiao-check-expected']);
 desktop.ctx.el.gExpName.value = '用户主动填写的示例';
 desktop.run('saveCheckExpected(); loadCheckExpected();');
@@ -37,8 +42,10 @@ const source = context('source', old);
 source.run('loadCheckExpected(); loadPrefs();');
 assert.equal(source.ctx.el.gExpName.value, '示例企业');
 assert.equal(source.run('sePrefs.outDir'), 'Z:/old-output');
+assert.equal(source.run('sePrefs.renameMode'), 'copy');
 const fresh = context('desktop');
-fresh.run('loadCheckExpected();');
+fresh.run('loadCheckExpected(); loadPrefs();');
+assert.equal(fresh.run('sePrefs.renameMode'), 'inplace');
 assert.equal(fresh.ctx.el.gExpName.value, '');
 const invalid = context('desktop', { 'fapiao-desktop-check-expected': '{invalid' });
 invalid.run('loadCheckExpected();');

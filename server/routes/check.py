@@ -107,7 +107,8 @@ async def run(payload: dict):
         html_path = build_check_html(res["results"], preview_dir,
                                      expected_name=exp_name, expected_tax_id=exp_tax,
                                      filename=output_names.report("核对结果", res["total"]) + ".html")
-        preview.decorate(html_path, label="发票核对结果", out_sub=OUT_NAME)
+        preview.decorate(html_path, label="发票核对结果", out_sub=OUT_NAME,
+                         out_dir=(p.get("out_dir") or "").strip())
         preview_url = preview.preview_url(html_path)
         html_name = os.path.basename(html_path)
     except Exception:

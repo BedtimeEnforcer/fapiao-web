@@ -23,7 +23,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import _shared                       # 导入即完成 sys.path 设置
-from core import vault as _vault            # noqa: E402
+from core import originals, vault as _vault            # noqa: E402
 
 router = APIRouter()
 
@@ -43,6 +43,32 @@ def _err(msg: str, code: int):
 
 
 # ─────────────────────────── ① 入库 ───────────────────────────
+
+@router.post("/originals")
+def original_status(payload: dict):
+    rows = []
+    try:
+        for item_id in payload.get("ids", []):
+            record = originals.lookup(item_id=int(item_id))
+            try:
+                result = originals.inspect(record, _shared.UPLOAD_DIR, folder=payload.get("folder", ""))
+            except OSError:
+                result = {"state": "unavailable"}
+            rows.append(dict(result, id=item_id))
+    except (ValueError, TypeError) as exc:
+        return _err(str(exc), 400)
+    return {"ok": True, "rows": rows}
+
+
+@router.post("/original")
+def change_original(payload: dict):
+    try:
+        result = originals.update(int(payload["id"]), payload["action"], _shared.UPLOAD_DIR,
+                                  path=payload.get("path", ""), folder=payload.get("folder", ""))
+        return {"ok": True, **result}
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        return _err(str(exc), 400)
+
 
 @router.post("/ingest")
 def ingest(payload: dict):

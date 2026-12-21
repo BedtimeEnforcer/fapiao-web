@@ -246,7 +246,7 @@ function vaultSyncActions() {
     这里只管内容；**不加任何发光、阴影、filter**（表格本体必须密集可读）。 */
 function vaultRenderTable() {
   if (!vault.rows.length) {
-    el.vaultBody.innerHTML = `<tr><td colspan="9"><div class="empty">`
+    el.vaultBody.innerHTML = `<tr><td colspan="10"><div class="empty">`
       + `${vault.down ? '发票库还不可用' : '没有符合当前筛选条件的发票'}</div></td></tr>`;
     return;
   }
@@ -268,6 +268,7 @@ function vaultRenderTable() {
       + `${r.seller ? esc(r.seller) : '<span class="muted">—</span>'}</td>`
       + `<td class="col-amount">${vaultAmountHtml(r.amount)}</td>`
       + `<td class="col-info">${journeyStatusHtml(r)}</td>`
+      + `<td><button class="orig-tag" data-vact="original" data-id="${id}">检查中</button></td>`
       + `<td class="col-date">${vaultTimeHtml(r.created_at)}</td>`
       + `<td class="col-op"><span class="vault-op">`
       + `<button type="button" class="vault-mini" data-vact="detail" data-id="${id}">详情</button>`
@@ -276,6 +277,7 @@ function vaultRenderTable() {
       + `title="删除库内副本（磁盘原件不动）">删除</button>`
       + `</span></td></tr>`;
   }).join('');
+  refreshOriginalTags();
 }
 
 /** 整页渲染：不可用态 / 空态 / 正常态三选一，互斥。 */
@@ -327,7 +329,10 @@ function vaultOpenDetail(row) {
       + '<b>发票详情</b><button class="icon-btn" type="button" data-vclose aria-label="关闭详情">×</button>'
       + '</div><div class="vault-drawer-body"></div></aside>';
     drawer.addEventListener('click', async (event) => {
-      if (event.target.closest('[data-vclose]')) { drawer.remove(); return; }
+      if (event.target.closest('[data-vclose]')) {
+        if (journeyCanClose(drawer)) drawer.remove();
+        return;
+      }
       const button = event.target.closest('[data-journey-save]');
       if (!button) return;
       const current = vault.rows.find((item) => Number(item.id) === Number(drawer.dataset.id));
@@ -524,7 +529,8 @@ function bindVault() {
     }
     // 预览走库内副本的现成接口，和新标签页打开 PDF 是同一件事
     if (b.dataset.vact === 'preview') { window.open(`${VAULT_API}/file?id=${id}`, '_blank'); return; }
-    vaultDeleteIds([id], '删除这份文件');
+    if (b.dataset.vact === 'original') return openOriginals({ ids: [id] });
+    if (b.dataset.vact === 'del') vaultDeleteIds([id], '删除这份文件');
   });
 
   el.vaultPickAll.addEventListener('change', (e) => {

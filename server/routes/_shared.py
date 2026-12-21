@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import sys
 import tempfile
@@ -23,18 +22,12 @@ else:
 if _SERVER not in sys.path:
     sys.path.insert(0, _SERVER)
 
-from core import parse as core_parse  # noqa: E402
+from core import parse as core_parse, upload_names  # noqa: E402
 
 #: 支持的发票扩展名 —— 与 core 同源，避免两处各写一份。
 SUPPORTED_EXTS = tuple(core_parse.DEFAULT_EXTS)
 
-def _default_upload_dir() -> str:
-    appdata = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-    return os.path.join(appdata, "发票助手", "uploads")
-
-
-#: 浏览器拖拽上传的原件永久留存；测试可用 FAPIAO_UPLOAD_ROOT 隔离。
-UPLOAD_DIR = os.environ.get("FAPIAO_UPLOAD_ROOT", "").strip() or _default_upload_dir()
+UPLOAD_DIR = upload_names.UPLOAD_DIR
 
 
 def migrate_legacy_uploads(legacy_dir: str | None = None) -> int:
@@ -64,25 +57,9 @@ def migrate_legacy_uploads(legacy_dir: str | None = None) -> int:
             # 保留旧原件；下次启动可以继续迁移
     return copied
 
-_UPLOAD_PREFIX_RE = re.compile(r"^(?:[0-9a-f]{8}|[0-9a-f]{32})_")
-
 
 def display_name(fp: str) -> str:
-    """取「给人看」的文件名。
-
-    拖拽上传的发票会被存成 `<8或32位hex>_原名.pdf`（防重名），把哈希串直接显示给用户
-    毫无意义。这里剥掉该前缀 —— 但**只对上传目录内的文件生效**：
-    真实目录里恰好叫 `deadbeef_xx.pdf` 的文件不会被误伤。
-    """
-    base = os.path.basename(fp or "")
-    if not base:
-        return ""
-    try:
-        if os.path.dirname(os.path.abspath(fp)) == os.path.abspath(UPLOAD_DIR):
-            return _UPLOAD_PREFIX_RE.sub("", base) or base
-    except (OSError, ValueError):
-        pass
-    return base
+    return upload_names.display_name(fp, directory=UPLOAD_DIR)
 
 
 def norm_paths(paths) -> list:

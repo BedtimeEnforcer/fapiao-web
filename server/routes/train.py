@@ -239,7 +239,7 @@ async def run(payload: dict):
         kind = "pdf"
 
     if kind == "html":
-        preview.decorate(artifact, label="火车票行程单", out_sub=OUT_NAME)
+        preview.decorate(artifact, label="火车票行程单", out_sub=OUT_NAME, out_dir=out_dir)
 
     # 可选：把原始票据合并成一个 PDF（报销时一并提交；这才是真正要落盘的产物）
     merged_path = ""

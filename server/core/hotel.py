@@ -89,17 +89,10 @@ def parse_hotel_invoices(folder_or_files, is_folder, deduplicate, progress_cb=No
         if info['amount'] <= 0:
             review_fields.append("金额")
 
-        # 业务指纹去重
-        if reg:
-            fp_str = f"{info.get('seller_name','')}|{checkin or info.get('invoice_date','')}|{info['amount']:.2f}"
-            if fp_str in reg._fp and info['seller_name']:
-                reg.skipped += 1
-                reg.dedup_details.append({
-                    "kept": reg._fp_files.get(fp_str, "?"), "removed": filename,
-                    "reason": f"酒店{info.get('seller_name','')[:15]}、日期{checkin or info.get('invoice_date','')}、金额{info['amount']:.2f}元均相同"})
-                continue
-            reg._fp.add(fp_str)
-            reg._fp_files[fp_str] = filename
+        # 同一天、同一家酒店、同一金额可以是不同发票。缺号时只按上方的文件指纹去重。
+        number = str(info.get('invoice_no') or '').strip()
+        if reg and number and reg.check_fingerprint(number, filename, "住宿发票号码相同"):
+            continue
 
         # 票面没有住宿区间时，按业务口径用开票日作为退房日；不推算入住日。
         inferred_checkout = bool(not checkin and not checkout and info['invoice_date'])

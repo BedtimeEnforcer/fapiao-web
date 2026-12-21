@@ -65,7 +65,7 @@ EDITION = "desktop" if getattr(sys, "frozen", False) else "source"
 PORT = int(os.environ.get("FAPIAO_PORT", "").strip() or (8766 if EDITION == "desktop" else 8765))
 WEB_DIR = os.path.join(_ROOT, "web")
 APP_TITLE = "报销助手"
-VERSION = "0.4.4"
+VERSION = "0.5.0"
 
 app = FastAPI(title=APP_TITLE, version=VERSION, docs_url=None, redoc_url=None)
 app.add_middleware(TrustedHostMiddleware,
@@ -145,18 +145,27 @@ def _browser_disabled() -> bool:
     让「测试自起服务」这条链路整个不可用。
 
     设 ``FAPIAO_NO_BROWSER=1`` 即可只起服务、不开浏览器。
-    ⛔ **默认（不设该变量）行为一字不变** —— 用户双击启动时照常自动打开页面。
     """
     return bool(os.environ.get("FAPIAO_NO_BROWSER", "").strip())
 
 
 def main() -> None:
+    # 无控制台的 Windows 进程没有标准输出流，日志组件会检查 isatty()。
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w")
     import uvicorn
 
     # 报告永久保留在当前用户的应用数据目录；首次启动复制旧临时目录中的报告。
     preview_routes.ensure_dir()
     preview_routes.migrate_legacy_preview()
     _shared.migrate_legacy_uploads()
+
+    if EDITION == "desktop" and not _browser_disabled():
+        from desktop import run
+        run(app, _ROOT, HOST, PORT)
+        return
 
     url = f"http://{HOST}:{PORT}/"
     print("=" * 58)

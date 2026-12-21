@@ -1,39 +1,14 @@
-/* ==========================================================================
-   theme.css — 设计令牌 v3（v0.4 · 方向 B「数据仪表盘风」+ 行程单视觉语言）
-
-   为什么换掉 v2 的观感
-   --------------------
-   v0.4 原令牌层是「近纯色中性黑 + 单一冷蓝强调」，克制但寡淡。用户对页面
-   UI 不满意，明确要「火车票行程页 / 住宿票行程页」那种**色彩绚烂、高科技感、
-   特效足**的风格。行程单那几页的视觉语言其实只有一份源头：
-   `server/core/report_html.py` 的 SHARED_CSS + 各模块换的一组 accent。
-
-   本文件把那份语言（蓝黑底、霓虹渐变、发光、遥测动效）提炼成令牌搬进来：
-
-     · 底色由**中性黑**改成**蓝黑四层**（bg-from / bg-to / panel / map-fill）
-     · 主色三件套改为行程单页的系统：天蓝 + 亮端 + 霓虹青
-     · 新增渐变 / 发光 / 卡片阴影 / 字阶 / 动效曲线令牌
-     · 紧凑排版**不变**：控件 30px、表格行高 32px、表头 12.5px
-     · 明暗双主题：深色为主，浅色**不是反色**（暖纸白 + 深色主色 + 发光换实现）
-
-   主色沿革（留档）
-   ----------------
-   用户先否决了旧版的霓虹金 `#F59E0B`（原话「太扎眼了太丑」），
-   在三个候选（冰青 / 天蓝 / 紫罗兰）中**选定天蓝**（2026-10-11 00:15）。
-   权威视觉源：`C:\Users\Public\Desktop\UI风格样板-v3-配色B-天蓝.html`。
-
-   约定
-   ----
-   组件 CSS（app.css）里【禁止】写死十六进制色值，一律引用此处变量。
-   ========================================================================== */
-
+/* 报销助手 · 深浅两套语义色。表格颜色与交互状态由两种主题共用。 */
 :root {
+  --primary-fill: #2764d2;
+  --primary-ink: #ffffff;
+  --selection: color-mix(in srgb, var(--acc) 10%, var(--panel));
   /* ── 尺寸令牌（紧凑栅格，与 v0.4 一致，**不要动**）────────── */
   /* v0.5：左侧图标导航整块下线，这一列宽度归零。令牌**保留**（值 0px），
      避免任何还在引用它的地方炸掉；新的消费处不要再加。 */
   --nav-w: 0px;
-  --topbar-h: 44px;
-  --detail-w: 260px;        /* 右侧详情侧栏默认宽度（可折叠）*/
+  --topbar-h: 54px;
+  --detail-w: 352px;        /* 右侧详情侧栏默认宽度（可折叠）*/
   --row-h: 32px;            /* 主表格行高 —— 一次可见 25–30 行的关键 */
   --h-ctl: 30px;            /* 输入 / 下拉 / 小按钮 */
   --h-btn: 30px;
@@ -69,9 +44,9 @@
   --fs-kpi: 30px;           /* KPI 大数字 · 字重 800 */
   --fs-h2: 15px;
   --fs-lab: 11px;           /* 小标签 */
-  --fs-cell: 12.5px;        /* 表格字号（工作台为 12.5，行高仍 32）*/
+  --fs-cell: 13px;        /* 表格字号（工作台为 12.5，行高仍 32）*/
 
-  --font: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei",
+  --font: "Microsoft YaHei UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei",
           "Hiragino Sans GB", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
 
@@ -116,34 +91,34 @@ html[data-theme="dark"] {
 
   /* ── 背景四层：**蓝黑**，不是中性黑（行程单页的根本差别）
         trainmap_html.py:71-74 / :81-82 ─────────────────────── */
-  --bg-from:      #060A14;   /* 应用底（最远）*/
-  --bg-to:        #0D1526;   /* 应用底（渐变另一端）*/
-  --panel:        #0F1A2E;   /* 面板 / 卡片底 */
-  --panel-border: #22314F;   /* 面板描边 */
-  --map-fill:     #12203A;   /* 凹槽：表头 / 图表底板 / 输入框 */
-  --map-border:   #2E4470;   /* 强调分隔线 */
+  --bg-from:      #111821;
+  --bg-to:        #111821;
+  --panel:        #192330;
+  --panel-border: #324154;
+  --map-fill:     #202d3d;
+  --map-border:   #415165;
 
   /* 兼容旧名（app.css 大量使用），值指向新的四层 */
   --bg:      var(--bg-from);
   --bg-1:    var(--panel);
   --bg-2:    var(--map-fill);         /* 悬浮 */
-  --bg-3:    #16294B;                 /* 选中 / 表头（比凹槽再亮一档）*/
-  --line:    #1B2A47;                 /* 1px 细分隔线 */
+  --bg-3:    #202d3d;
+  --line:    #2b394b;
   --line-2:  var(--map-border);       /* 强调分隔线 */
   --inset-hi: rgba(255, 255, 255, .05);  /* 面板 / 卡片顶部 1px 内高光（金属边）*/
   --btn-hi:   rgba(255, 255, 255, .16);  /* 实心强调按钮顶部高光 */
 
   /* ── 文本三阶：带蓝调的冷白，不是纯白（trainmap_html.py:78-80）── */
-  --text:    #E9EFFA;
-  --text-2:  #93A4C4;
-  --text-3:  #97A9C6;
+  --text:    #e6edf6;
+  --text-2:  #b6c3d4;
+  --text-3:  #a3b2c6;
   --text-dim:   var(--text-2);     /* 行程单页的叫法，做别名 */
   --text-faint: var(--text-3);
 
   /* ── 主色三件套（trainmap_html.py:75-77）── 用户选定「天蓝」──── */
-  --accent:      #38BDF8;   /* 全站唯一主色 */
-  --accent-soft: #7DD3FC;   /* 渐变亮端 */
-  --accent2:     #22D3EE;   /* 霓虹青 —— 第二强调（图表线、光晕、扫描线）*/
+  --accent:      #89baff;
+  --accent-soft: #a0c9ff;
+  --accent2:     #76bcf4;
 
   /* 兼容旧名（app.css / index.html 的内联样式仍在用）*/
   --acc:      var(--accent);
@@ -152,8 +127,8 @@ html[data-theme="dark"] {
   /* ── 语义色（发光版：比原来那套更亮，配深蓝底才有自发光感）
         report_html.py:189 / check_html.py:136 ────────────────── */
   --ok:   #34D399;
-  --warn: #F4AE52;   /* 唯一的暖色保留：异常 / 待核对的语义警告色，不是装饰色 */
-  --err:  #F87171;
+  --warn: #ffbd72;
+  --err:  #ff9898;
   --info: #22D3EE;
 
   /* ── 渐变 ──────────────────────────────────────────────── */
@@ -190,31 +165,31 @@ html[data-theme="dark"] {
 html[data-theme="light"] {
   color-scheme: light;
 
-  --bg-from:      #FAF7F2;
-  --bg-to:        #F3EEE4;
-  --panel:        #FFFFFF;
-  --panel-border: #E4DACA;
-  --map-fill:     #F6F1E8;
-  --map-border:   #D8CCB8;
+  --bg-from:      #f3f6fa;
+  --bg-to:        #edf2f8;
+  --panel:        #ffffff;
+  --panel-border: #d5dfed;
+  --map-fill:     #f5f8fc;
+  --map-border:   #c7d3e3;
 
   --bg:      var(--bg-from);
   --bg-1:    var(--panel);
   --bg-2:    var(--map-fill);
-  --bg-3:    #EFE8DA;
-  --line:    #EDE5D8;
+  --bg-3:    #f1f5fa;
+  --line:    #dfe6ef;
   --line-2:  var(--map-border);
   --inset-hi: rgba(255, 255, 255, .9);
   --btn-hi:   rgba(255, 255, 255, .5);
 
-  --text:    #1F1B16;   /* 暖近黑，不是 #000 */
-  --text-2:  #5B5348;
-  --text-3:  #71675B;
+  --text:    #182437;
+  --text-2:  #465974;
+  --text-3:  #576984;
   --text-dim:   var(--text-2);
   --text-faint: var(--text-3);
 
-  --accent:      #0369A1;
-  --accent-soft: #075985;   /* 浅色下「亮端」反而更深，保证文字可读 */
-  --accent2:     #0E7490;
+  --accent:      #215cc7;
+  --accent-soft: #2756ad;
+  --accent2:     #22679c;
 
   --acc:      var(--accent);
   --acc-soft: var(--accent-soft);
@@ -301,3 +276,5 @@ body {
     transition-duration: .001ms !important;
   }
 }
+
+html[data-density="normal"] { --row-h: 38px; }

@@ -6,11 +6,19 @@ Windows 上本地跑的发票整理工具，起因是自己报销时发票攒了
 
 更细的说明在 `docs/ARCHITECTURE.md`（结构和数据流）和 `docs/PRIVACY.md`（数据放哪）。
 
-## 直接用（便携版）
+## Windows 独立版 v0.5.0
 
-在 [v0.4.4 Release](https://github.com/BedtimeEnforcer/fapiao-web/releases/tag/v0.4.4) 下载 `BaoXiaoAssistant-v0.4.4.zip`，解压后双击 `报销助手-v0.4.4.exe`。也可下载 `BaoXiaoAssistant-v0.4.4.exe` 直接运行，两份 EXE 内容一致。支持 Windows 10/11 x64，无需安装 Python。
+两个版本均为 64 位单文件。下载一个 EXE，保存在本机后双击。无需安装 Python，也无需打开浏览器。
 
-- 启动后浏览器自动打开 `http://127.0.0.1:8766/`，服务只听本机，外面连不进来。控制台窗口别关，关了就退出了。
+| 下载 | 适用环境 |
+| --- | --- |
+| [Win11 轻量版](https://github.com/BedtimeEnforcer/fapiao-web/releases/download/v0.5.0/BaoXiaoAssistant-v0.5.0-Win11-x64.exe) | 使用系统已有的 WebView2。缺少运行时的精简系统请用下面的离线版。 |
+| [Win10 离线版](https://github.com/BedtimeEnforcer/fapiao-web/releases/download/v0.5.0/BaoXiaoAssistant-v0.5.0-Win10-x64.exe) | 面向 Windows 10 22H2 x64，也可在 Win11 使用。内置 Electron，无需下载 WebView2。 |
+
+程序在本机回环地址 `127.0.0.1:8766` 启动服务，关闭主窗口即退出。请先关闭旧版服务。单文件会解压到当前用户临时目录，启动时请留出约 1 GB 可用空间。程序未做代码签名，可用发布页的 SHA256SUMS.txt 核验下载文件。
+
+两个版本沿用同一 Windows 用户的发票库、上传原件与报告。窗口偏好保存在各自独立的本机配置目录，首次切换请重新填写抬头、税号和输出目录。复制 EXE 不会带走这些数据。
+
 - 先去「设置」填自己的公司抬头和税号。程序里不内置任何抬头，填错了核对结果就别信。
 - 导入的发票副本会存进本机发票库；重命名、合并这些生成结果都是先预览，确认了再保存或打印。
 - 软件没签名，Windows 可能弹安全提示。从本仓库 Release 下的可以用附带的 SHA-256 文件对一下。
@@ -23,7 +31,7 @@ Windows 上本地跑的发票整理工具，起因是自己报销时发票攒了
 
 局限也说一下：主要吃能提取出文字的电子 PDF 和一部分 OFD，纯扫描件、版式太怪、字段缺失的票经常要手工补；OFD 没有同名 PDF 时没法在页面里预览，也没做通用渲染；没有自动备份，数据丢了找不回来，自己记得备份。
 
-数据默认放在 `%LOCALAPPDATA%\发票助手` 下面（`data` 是发票库和副本，`uploads` 是上传文件，`reports` 是生成的报告），抬头税号这类偏好存在浏览器本地存储里。把 exe 拷到另一台电脑不会把数据带过去，这个放心。
+数据默认放在 `%LOCALAPPDATA%\发票助手` 下面（`data` 是发票库和副本，`uploads` 是上传文件，`reports` 是生成的报告），抬头税号等偏好在独立窗口的配置中。把 exe 拷到另一台电脑不会把数据带过去，这个放心。
 
 ## 跑源码
 
@@ -44,7 +52,7 @@ python -m pip install -r requirements-build.txt
 powershell -File packaging/build_windows.ps1 -Python python
 ```
 
-出 `dist/报销助手.exe`。环境是 Windows x64 + PyInstaller 6.20.0。成品只发 Release，不进 git 历史。
+在 `dist/` 生成两个带版本和平台标记的 EXE。环境是 Windows x64 + PyInstaller 6.20.0。成品只发 Release，不进 git 历史。
 
 有个不碰发票库的小回归测试：
 
@@ -62,3 +70,8 @@ packaging/  Windows 打包配置
 tests/      回归测试，不含真实票据
 docs/       架构和隐私说明
 ```
+
+
+## 构建依赖与离线分发
+
+构建脚本从微软 NuGet 获取 Microsoft.Web.WebView2 1.0.3650.58，从 Electron 官方 GitHub 获取 45.8.2 的 x64 存档，按脚本固定的 SHA-256 校验。仅在构建时下载，缓存于 `%TEMP%\BaoXiaoBuildCache`，可用 `-Cache` 指定已有缓存。使用系统 .NET Framework 编译器，不安装全局组件。输出位于 `dist/`。清理构建缓存不会影响已生成的 EXE。内置引擎需要随新版应用更新。

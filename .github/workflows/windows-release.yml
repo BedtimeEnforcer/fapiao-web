@@ -1,0 +1,66 @@
+name: Windows standalone release
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          architecture: x64
+      - name: Install build requirements
+        run: python -m pip install -r requirements-build.txt
+      - name: Check startup and initial settings
+        shell: cmd
+        run: python tests/test_desktop_startup.py && node tests/test_settings_privacy.mjs
+      - name: Build offline applications
+        run: ./packaging/build_windows.ps1 -Python python
+      - name: Check archive contents, PE metadata and isolated service
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem dist/*.exe
+          if ($files.Count -ne 2) { throw 'Expected both applications' }
+          python tests/verify_windows_release.py $files.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $files | ForEach-Object { (Get-FileHash $_).Hash.ToLower() + '  ' + $_.Name } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows
+          path: |
+            dist/BaoXiaoAssistant-*.exe
+            dist/SHA256SUMS.txt
+          retention-days: 1
+          compression-level: 0
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Windows
+      - name: Publish verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "报销助手 $GITHUB_REF_NAME · Windows 独立版" \
+            --notes "下载对应的一个 EXE 即可。Win10 x64 离线版自带界面引擎，Win11 x64 轻量版使用系统 WebView2。精简系统缺少 WebView2 时请选择 Win10 版。关闭主窗口后程序退出。两个版本共用本机发票库，旧浏览器中的抬头和输出设置需重新填写。应用未签名，可核对 SHA256SUMS.txt。" \
+            "BaoXiaoAssistant-$GITHUB_REF_NAME-Win10-x64.exe" \
+            "BaoXiaoAssistant-$GITHUB_REF_NAME-Win11-x64.exe" SHA256SUMS.txt

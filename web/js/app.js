@@ -31,16 +31,14 @@ const API = {
 /* 模块元数据。工作台是 v0.4 的默认主页；其余五个是 v0.3 旧模块，
    过渡期全部保留入口且功能照旧（批次 2 才会把流水线搬进工作台）。*/
 const MODULES = {
-  workbench: { title: '发票工作台', sub: '核对抬头、整理票据、生成行程单', enabled: true },
+  workbench: { title: '工作台', sub: '核对抬头、整理票据、生成行程单', enabled: true },
   merge:  { title: '发票合并',   sub: '把多张发票合并为一个 PDF',      enabled: true },
   train:  { title: '火车票',     sub: '解析车票并生成行程单',          enabled: true },
   hotel:  { title: '住宿票',     sub: '解析住宿发票并生成行程单',      enabled: true },
   check:  { title: '发票核对',   sub: '比对预设抬头与税号',            enabled: true },
   rename: { title: '智能重命名', sub: '按票面内容批量重命名文件',      enabled: true },
   settings: { title: '设置', sub: '抬头 / 输出目录 / 执行偏好 / 外观', enabled: true },
-  /* v0.6：发票库。副标题照页头那句写 —— 「库是软件自己留的副本，磁盘原件不动」
-     是这一整个视图的语义底线，顶栏切过去时也要能看到同一句。 */
-  vault:  { title: '发票库', sub: '库内副本 · 磁盘原件不动',        enabled: true },
+  vault:  { title: '发票库', sub: '本机备份 · 原件管理',        enabled: true },
 };
 
 /* ── 应用状态 ─────────────────────────────────────────── */
@@ -86,7 +84,7 @@ const el = {
   wbVaultImport: $('wbVaultImport'), weVaultCard: $('weVaultCard'),
   wePickFiles: $('wePickFiles'), wePickFolder: $('wePickFolder'),
   wbKpis: $('wbKpis'), wbFilters: $('wbFilters'), wbChips: $('wbChips'),
-  wbDateFrom: $('wbDateFrom'), wbDateTo: $('wbDateTo'),
+  wbDateMode: $('wbDateMode'), wbDateFrom: $('wbDateFrom'), wbDateTo: $('wbDateTo'),
   wbStatus: $('wbStatus'), wbSearch: $('wbSearch'), wbReset: $('wbReset'),
   wbGridWrap: $('wbGridWrap'),
   wbGrid: $('wbGrid'), wbThead: $('wbThead'), wbBody: $('wbBody'), wbPickAll: $('wbPickAll'),
@@ -100,8 +98,7 @@ const el = {
   // ── 工作台底栏流水线（v0.4 批次 2）──
   wbRunBtn: $('wbRunBtn'), wbRunLabel: $('wbRunLabel'), wbRunNote: $('wbRunNote'),
   wbTripBtn: $('wbTripBtn'), wbTripMenu: $('wbTripMenu'),
-  wbTglCheck: $('wbTglCheck'), wbTglRename: $('wbTglRename'),
-  wbTglDedup: $('wbTglDedup'), wbTglMerge: $('wbTglMerge'),
+  wbProcessMenu: $('wbProcessMenu'), wbPlan: $('wbPlan'),
   detailPanel: $('detailPanel'), detailTitle: $('detailTitle'),
   detailBody: $('detailBody'), detailToggle: $('detailToggle'),
 
@@ -125,7 +122,6 @@ const el = {
   seName: $('seName'), seTax: $('seTax'), seHintHeader: $('seHintHeader'),
   seOutDir: $('seOutDir'), sePickDir: $('sePickDir'), seOpenDir: $('seOpenDir'),
   seRenameMode: $('seRenameMode'), seRenameCopy: $('seRenameCopy'), seRenameMove: $('seRenameMove'),
-  sePolicy: $('sePolicy'), sePolicySkip: $('sePolicySkip'), sePolicyStop: $('sePolicyStop'),
   seTheme: $('seTheme'), seThemeDark: $('seThemeDark'), seThemeLight: $('seThemeLight'),
   seVer: $('seVer'), sePath: $('sePath'), seSaved: $('seSaved'),
   // 首次运行引导（在工作台空状态里）
@@ -194,6 +190,10 @@ function switchModule(key, { importVaultSelection = true } = {}) {
   if (key === 'workbench' && state.mod === 'vault' && importVaultSelection
       && typeof vault !== 'undefined' && vault.picked.size) {
     return vaultImportToWorkbench();
+  }
+  if (state.mod === 'workbench' && key !== state.mod) {
+    if (!wbCanLeaveDetail()) return;
+    wbCloseMenus();
   }
   state.mod = key;
   document.documentElement.dataset.mod = key;
@@ -288,6 +288,7 @@ function showWorkbench() {
   el.viewWorkbench.hidden = false;
   if (!el.detailPanel.classList.contains('collapsed')) el.detailPanel.hidden = false;
   wbRender();
+  wbRefreshHeader();
 }
 
 /* ── 健康检查 ─────────────────────────────────────────── */

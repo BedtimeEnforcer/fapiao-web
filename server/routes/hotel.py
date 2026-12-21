@@ -130,7 +130,7 @@ async def run(payload: dict):
         kind = "pdf"
 
     if kind == "html":
-        preview.decorate(artifact, label="住宿行程单", out_sub=OUT_NAME)
+        preview.decorate(artifact, label="住宿行程单", out_sub=OUT_NAME, out_dir=out_dir)
 
     # 可选：合并原始票据（真正要落盘的产物）
     merged_path = ""

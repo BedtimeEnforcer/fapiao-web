@@ -128,7 +128,12 @@ async def run(payload: dict):
         kind = "pdf"
 
     if kind == "html":
-        preview.decorate(artifact, label="行程汇总单", out_sub=OUT_NAME)
+        # 刷新沿用同一批票和显示选项。只在服务端暂存请求，不让网页回传整份 HTML。
+        request = dict(scan_id=scan_id, paths=paths, out_dir=out_dir, dedup=dedup,
+                       include_map=include_map, include_charts=include_charts,
+                       trip_overrides=p.get("trip_overrides") or {})
+        preview.decorate(artifact, label="行程汇总单", out_sub=OUT_NAME, out_dir=out_dir,
+                         trip_request=request)
 
     return {
         "ok": True,
@@ -144,6 +149,20 @@ async def run(payload: dict):
         "out_dir": out_dir,
         "trip_applied": trip_applied,
     }
+
+
+@router.post("/refresh")
+async def refresh(payload: dict):
+    """编辑行程后重新生成完整快照，保留原预览，不覆盖已另存的报告。"""
+    request = preview.report_context(str(payload.get("name") or "")).get("trip")
+    if not request:
+        return JSONResponse({"ok": False, "error": "行程预览已过期，请返回工作台重新生成"},
+                            status_code=410)
+    # 被本次编辑的票使用库中最新值，其他票保留生成时的手工补全。
+    edited = str(payload.get("id") or "")
+    overrides = {path: values for path, values in request["trip_overrides"].items()
+                 if path in request["paths"] and str(core_vault.item_id_for_path(path)) != edited}
+    return await run(dict(request, trip_overrides=overrides))
 
 
 def _hotel_records(stays):

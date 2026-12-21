@@ -873,20 +873,7 @@ input[type="checkbox"] { accent-color: var(--acc); width: 13px; height: 13px; cu
    整句灰色会让人一眼略过去。`#wbRunNote` 不加 —— 那是进度/结果文字，不是统计。 */
 #wbActionInfo b { color: var(--acc); font-weight: 700; }
 
-/* ══ 工作台底栏：流水线栏（v0.4 批次 2 · v0.7 按用户第 ⑨ 条重排）══════════
-   结构（index.html #wbActionbar）：
-     #wbProg（.wb-prog）＝ 解析进度条，默认 hidden（样式见文件末段「解析进度条」）
-     .wb-bars 两栏：
-       左 #wbToggles（.wb-toggles）＝ 4 个功能卡，**两行两列、靠左**
-       右 #wbRunbox（.wb-runbox）＝ 已选统计 + 执行说明 + 开始(N) / 生成行程单（**右下**）
-   用户 2026-10-11 第 ⑨ 条原话：「拥挤偏小、上下宽度不够、右下大空间没用上」：
-   四个功能卡从一行摊成两行两列（文字不再互相挤），执行按钮挪到右下角，
-   底栏上下留白加到 10px、卡片加高到 34px、主按钮 36px。
-   ⚠️ **排列顺序 ≠ 执行顺序**：执行顺序由 `PIPELINE_ORDER`
-      （dedup → check → rename → merge）刚性决定，开关上的 1/2/3/4 就是这个顺序。
-   ⚠️ 高度不再是常量：原来那条「--h-bar 68px 是唯一来源、不可能把表格挤掉一行」
-      的预算装不下两行加高的功能卡，本版按用户的要求改成自撑高度
-      （min-height 仍是 --h-bar）。代价是表格少 1 行左右，这是需求点名要的取舍。 */
+/* 工作台底栏与行程单范围选单 */
 #wbActionbar {
   flex-direction: column;
   align-items: stretch;
@@ -894,9 +881,6 @@ input[type="checkbox"] { accent-color: var(--acc); width: 13px; height: 13px; cu
   gap: 6px;
   height: auto;
   min-height: var(--h-bar);
-  /* 2026-10-12（用户第 ⑩ 条）：4 个开关与「开始 / 生成行程单」收成**同一横排**，
-     底栏不再自撑两行。实测 68px（min-height: --h-bar 兜底），
-     硬约束是 ≤92px；1920×1080 可见表格行因此从 24 行回升。 */
   padding: 8px 16px;
 }
 .wb-bars {
@@ -905,18 +889,6 @@ input[type="checkbox"] { accent-color: var(--acc); width: 13px; height: 13px; cu
   justify-content: space-between;
   gap: 16px;
 }
-/* 四个功能卡：**单横排**、靠左（原来「两行两列」的网格按第 ⑩ 条取消） */
-.wb-toggles {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 10px;
-  min-width: 0;
-}
-.wb-toggles .wb-toggle { min-height: 34px; padding: 8px 18px; }
-/* 执行区：贴右。第 ⑩ 条起改成**单横行**（统计 · 执行说明 · 两颗按钮并排），
-   否则这一列自己就有三行高，底栏压不回 68px。说明文字超长时截断，不换行。 */
 .wb-runbox {
   display: flex;
   flex-direction: row;
@@ -960,84 +932,6 @@ input[type="checkbox"] { accent-color: var(--acc); width: 13px; height: 13px; cu
 .wb-trip-menu strong { font-size: 12px; font-weight: 600; }
 .wb-trip-menu span { color: var(--text-3); font-size: 11px; }
 
-/* ── 四个功能卡（查重 / 核对抬头 / 重命名 / 合并 PDF）────────────
-   用户 2026-10-11 第 7 条：这几个功能按钮「太小太局促了太简陋」→ 升级成有描边、
-   有底色、有内边距的功能卡；2026-10-12 第 ⑩ 条再改成**令牌化卡片**（对齐 .kpi
-   那一档的观感）：去掉 ::before 的 ☐/☑ 方框、去掉 .wb-seq 的 1/2/3/4 序号，
-   选中态 = 主色低透明底 + 主色文字 + 主色描边 + 发光（.on 与 aria-pressed 同源）。
-   卡片高度先钉死再定位文字：行高必须是常量，否则 68px 的底栏预算会漂。 */
-.wb-toggle {
-  display: inline-flex; align-items: center; gap: 6px;
-  min-height: 34px;
-  padding: 8px 18px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r-md);
-  background: var(--bg-1);
-  color: var(--text-2);
-  font: inherit; font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
-  /* 只列属性，**不用 transition: all**（全局禁令） */
-  transition: background-color var(--e-fast), color var(--e-fast),
-              border-color var(--e-fast), box-shadow var(--e-fast);
-}
-.wb-toggle:hover {
-  color: var(--text);
-  border-color: color-mix(in srgb, var(--acc) 40%, var(--line-2));
-  background: var(--bg-2);
-}
-/* 选中态：主色描边 + 主色低透明底色 + sheen 高光 + 发光 + **主色文字**。
-   混色一律 color-mix()，本文件**禁止**出现十六进制色值（theme.css:27 的约定）。
-   `.on` 与 `[aria-pressed="true"]` 两条选择器同源：app.js 两个都维护，
-   这样 CSS 或脚本任一处的状态都不会单独「说谎」。 */
-.wb-toggle.on,
-.wb-toggle[aria-pressed="true"] {
-  color: var(--acc-soft);
-  border-color: color-mix(in srgb, var(--acc) 72%, transparent);
-  background-color: color-mix(in srgb, var(--acc) 16%, transparent);
-  background-image: var(--grad-sheen);
-  box-shadow: var(--glow-acc);
-}
-.wb-toggle.on:hover,
-.wb-toggle[aria-pressed="true"]:hover {
-  border-color: var(--acc);
-  background-color: color-mix(in srgb, var(--acc) 24%, transparent);
-  box-shadow: var(--glow-strong);
-}
-
-/* 禁用态（流水线跑起来后 app.js 会把部分开关置灰）：必须与「未选中」明显不同 ——
-   虚线描边 + 降透明 + 去掉一切发光，一眼看出是「现在不能点」而不是「没勾」。 */
-.wb-toggle[disabled],
-.wb-toggle:disabled {
-  opacity: .45;
-  cursor: not-allowed;
-  border-style: dashed;
-  border-color: var(--line);
-  background-color: var(--bg-1);
-  background-image: none;
-  box-shadow: none;
-  color: var(--text-3);
-}
-.wb-toggle[disabled]:hover,
-.wb-toggle:disabled:hover {
-  border-color: var(--line);
-  background-color: var(--bg-1);
-  color: var(--text-3);
-  box-shadow: none;
-}
-/* 2026-10-12（用户第 ⑩ 条）：开关前端的 ☐/☑ 方框与右侧的 1/2/3/4 序号徽章
-   （.wb-seq）都已删除 —— 序号会让人以为「我勾的先后顺序 = 执行顺序」，而执行顺序
-   由 PIPELINE_ORDER 刚性决定。原先这里还有 .wb-seq 的圆徽章样式与
-   `[disabled] .wb-seq` 的降透明规则，一并移除，避免留下死选择器。 */
-
-/* ── 第二行：主按钮「开始 (N)」+ 次按钮「生成行程单」───────────
-   #wbRunBtn 沿用 .btn-action（--grad-brand + --glow-acc + --bg-from 文字），
-   这里只把它**再放大一档**：36px 高（v0.7）、左右各 24px 内边距、13.5px 字。
-   为什么 hover 用 `filter: none` 而不是 .btn-action:hover 的 brightness()：
-   底栏有全局禁令（不要用 filter，实测 filter: blur() 曾把地图帧率从 60 打到
-   31.7fps），这里改用「叠一层 --grad-sheen + 换 --glow-strong」来达到「亮一档」，
-   视觉效果等价但不触发任何滤镜合成层。 */
 #wbRunBtn {
   height: 36px;              /* v0.7（用户第 ⑨ 条）：32 → 36，按钮也抬高一点 */
   padding: 0 24px;
@@ -2086,9 +1980,6 @@ body.pv-open { overflow: hidden; }
   white-space: nowrap;
 }
 
-/* ── 窄屏：底栏两栏折行（<1180px）─────────────────────────────────────
-   功能卡必须保持两行两列（用户点名的排版），所以先折的是「执行区」：
-   它整行掉到下面、仍然靠右，按钮不会溢出屏幕。 */
 @media (max-width: 1180px) {
   .wb-bars { flex-wrap: wrap; }
   .wb-runbox { margin-left: 0; width: 100%; }
@@ -2122,8 +2013,6 @@ body.pv-open { overflow: hidden; }
   .detail { width: 100%; min-height: 320px; border-left: 0; border-top: 1px solid var(--line); }
   .actionbar { height: auto; min-height: var(--h-bar); }
   .wb-bars { width: 100%; flex-direction: column; align-items: stretch; }
-  .wb-toggles { flex-wrap: wrap; width: 100%; }
-  .wb-toggles .wb-toggle { flex: 1 1 calc(50% - 10px); justify-content: center; }
   .wb-runbox { flex-wrap: wrap; justify-content: flex-start; }
   .wb-runbtns { width: 100%; flex-wrap: wrap; }
   .vault-foot { flex-wrap: wrap; }

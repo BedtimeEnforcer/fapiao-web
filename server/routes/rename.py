@@ -19,7 +19,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from . import _shared                                   # 导入即完成 sys.path 设置
-from core import vault
+from core import originals, vault
 from core.rename import parse_invoice_for_rename        # noqa: E402
 from core.parse import _unique_path                     # noqa: E402
 
@@ -28,7 +28,8 @@ router = APIRouter()
 OUT_NAME = "发票重命名"
 
 
-def apply_rename(fp: str, new_name: str, mode: str = "inplace", out_dir: str = "") -> dict:
+def apply_rename(fp: str, new_name: str, mode: str = "inplace", out_dir: str = "",
+                 *, digest=None, tracked=None) -> dict:
     """**重命名的唯一落盘实现** —— copy / inplace 两条路径都走这里。
 
     调用方：
@@ -63,7 +64,13 @@ def apply_rename(fp: str, new_name: str, mode: str = "inplace", out_dir: str = "
             if name == os.path.basename(fp):          # 名字没变，跳过
                 return {"ok": True, "new_path": fp, "skipped": True}
             target = _unique_path(os.path.join(os.path.dirname(fp), name))
+            digest = digest or vault._md5_file(fp)
             os.rename(fp, target)
+            try:
+                originals.renamed(tracked or fp, target, digest)
+            except Exception as exc:
+                return {"ok": True, "new_path": target, "new_name": os.path.basename(target),
+                        "warning": f"改名成功，原件路径未同步，请重新定位。{exc}"}
     except Exception as e:
         return {"ok": False, "reason": str(e)}
     return {"ok": True, "new_path": target, "new_name": os.path.basename(target)}

@@ -620,22 +620,23 @@ def _cache_put(k, value):
         _text_cache[k] = value
 
 
-def amount_upper(amt):
-    """金额转中文大写。"""
-    if amt == 0:
-        return "零元整"
-    amt = round(amt, 2)
-    integer = int(amt)
-    jiao = int(round((amt - integer) * 10))
-    fen = int(round(round(amt - integer, 2) * 100)) - jiao * 10
+def amount_upper(amt, *, full_units=False):
+    """金额转中文大写。行程汇总卡始终列出角和分，其他报表沿用原格式。"""
+    # 先统一到分。分别舍入角、分会使 0.99 得到 10 角和负数分。
+    cents = int(round(round(amt, 2) * 100))
+    if cents < 0:
+        return "负" + amount_upper(-cents / 100, full_units=full_units)
+    integer, remainder = divmod(cents, 100)
+    jiao, fen = divmod(remainder, 10)
     d = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖']
     u = ['', '拾', '佰', '仟']
-    bu = ['', '万', '亿']
+    bu = ['', '万', '亿', '万亿', '亿亿']
     s = str(integer)
     groups = [s[max(0, i - 4):i] for i in range(len(s), 0, -4)][::-1]
     parts = []
+    skipped_group = False
     for gi, g in enumerate(groups):
-        seg, has_z = '', False
+        seg, has_z = '', skipped_group
         for i, ch in enumerate(g):
             n = int(ch)
             if n == 0:
@@ -647,7 +648,10 @@ def amount_upper(amt):
                 seg += d[n] + u[len(g) - 1 - i]
         if seg:
             parts.append(seg + bu[len(groups) - 1 - gi])
+        skipped_group = not seg
     result = ''.join(parts) if parts else '零'
+    if full_units:
+        return f"{result}元{d[jiao]}角{d[fen]}分"
     if jiao == 0 and fen == 0:
         result += '元整'
     else:

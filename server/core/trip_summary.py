@@ -90,7 +90,7 @@ def _invoices_of(paths, dedup=True, trip_only=False, parsed=None):
     parsed = parsed or {}
     reg = _p.DedupRegistry() if dedup else None
     out, skipped = [], 0
-    hotel_files = []
+    hotel_files, hotel_meta = [], {}
     saved = vault.cached_meta_map(paths) if os.path.isfile(vault.DB) else {}
 
     for fp in paths or []:
@@ -107,10 +107,12 @@ def _invoices_of(paths, dedup=True, trip_only=False, parsed=None):
             continue
         if trip_only and m.get("kind") != "hotel" and not _is_transport(m):
             continue
-        if m.get("kind") == "hotel":
-            hotel_files.append(fp)
-            continue
         m = journey_info.apply_saved_values(m, saved.get(fp))
+        if m.get("kind") == "hotel":
+            # 先应用已保存日期，再由住宿解析器统一判断待核实字段。
+            hotel_files.append(fp)
+            hotel_meta[fp] = m
+            continue
         if reg is not None:
             try:
                 if reg.check_md5(fp, os.path.basename(fp)):
@@ -125,10 +127,10 @@ def _invoices_of(paths, dedup=True, trip_only=False, parsed=None):
         inv["amount"] = _num(inv.get("amount"))
         out.append(inv)
 
-    out.extend(_stay_records(hotel_files, dedup, saved, parsed))
+    out.extend(_stay_records(hotel_files, dedup, parsed=hotel_meta))
     return out, skipped
 
-def _stay_records(files, dedup=True, saved=None, parsed=None):
+def _stay_records(files, dedup=True, parsed=None):
     """住宿文件列表 → 与交通腿同形（同键约定）的规范 dict 列表。
 
     `core.hotel.parse_hotel_invoices(folder_or_files, is_folder, deduplicate)`
@@ -141,7 +143,6 @@ def _stay_records(files, dedup=True, saved=None, parsed=None):
     if not files:
         return []
     from . import hotel as _hotel
-    from . import journey_info
     try:
         res, _err = _hotel.parse_hotel_invoices(list(files), False, bool(dedup), parsed=parsed)
     except Exception:
@@ -178,12 +179,7 @@ def _stay_records(files, dedup=True, saved=None, parsed=None):
             "needs_review": bool(r.get("needs_review")),
             "review_reason": _s(r.get("review_reason")),
         }
-        edit = (saved or {}).get(inv["filepath"])
-        merged = journey_info.apply_saved_values(inv, edit)
-        if merged.get("journey_edited"):
-            merged["checkin_date"] = merged.get("checkin") or ""
-            merged["checkout_date"] = merged.get("checkout") or ""
-        out.append(merged)
+        out.append(inv)
     return out
 
 
@@ -242,7 +238,7 @@ def build_trip_payload(invoices, *, include_map=True, include_charts=True,
     入参 `invoices` 是 `_invoices_of` 出来的规范 dict 列表（每张票一个 dict）。
     返回的 payload 同时服务**两种消费方**：
       * 本页自己的 HTML（`trip_html`）—— 读 `transit` / `stay` / `excluded` / `totals`；
-      * 复用来的 `trainmap_html._APP_JS` —— 读 `routes` / `stations` / `journey` /
+      * 复用来的 `route_map.JS` —— 读 `routes` / `stations` / `journey` /
         `topRoutes` / `cityRank` / `dateDist` / `markers` / `palette` / `kpi`。
     所以下面既要建并列数组，也要建那一份 ECharts 形状的统计。
     """
@@ -367,6 +363,8 @@ def build_trip_payload(invoices, *, include_map=True, include_charts=True,
             "seat": _s(inv.get("seat")),
             "seatClass": _s(inv.get("seat_class")),
             "passenger": _s(inv.get("passenger")),
+            "fromAirport": _s(inv.get("from_airport")),
+            "toAirport": _s(inv.get("to_airport")),
             "idNo": _s(inv.get("id_no")),
             "ticketNo": _s(inv.get("ticket_no")),
             "invoiceNo": _s(inv.get("invoice_no")),
@@ -569,7 +567,7 @@ def _assemble(*, palette, linked, unlinked, stays, excluded, details, abroad,
             "pax": leg["passenger"], "mode": leg["mode"],
             "cruise": TH.w(leg["mode"], "cruise"),
         })
-    journey.sort(key=lambda x: (_date_order(x["date"]), x["a"] or ""))
+    # linked 已按日期、时间和序号排序，地图与行程明细保持同序。
     km_total = round(sum(j["km"] for j in journey), 1)
     max_route_km = round(max([j["km"] for j in journey] or [0.0]), 1)
 
@@ -643,8 +641,7 @@ def _assemble(*, palette, linked, unlinked, stays, excluded, details, abroad,
 
     chips = _chips(linked=linked, unlinked=unlinked, stays=stays,
                    totals=totals, review_count=review_count)
-    kpi_cards = _kpi_cards(kpi, totals, len(linked), len(unlinked), len(stays),
-                           review_count, palette)
+    kpi_cards = _kpi_cards(kpi, totals)
 
     return {
         "title": title or "行程汇总单",
@@ -670,7 +667,7 @@ def _assemble(*, palette, linked, unlinked, stays, excluded, details, abroad,
         "unmatched": unmatched,
         "abroad": abroad,
 
-        # ── 复用 trainmap `_APP_JS` 需要的 ECharts 形状 ──
+        # ── 地图和统计图表需要的 ECharts 数据 ──
         "includeMap": drawable,
         "includeCharts": bool(include_charts),
         # 设计方案 6.8 的断言就是「只有住宿输入时 map is None 且 linked == []」。
@@ -737,34 +734,28 @@ def _chips(*, linked, unlinked, stays, totals, review_count):
     return chips
 
 
-def _kpi_cards(kpi, totals, linked_n, unlinked_n, stay_n, review_count, palette):
-    """KPI 卡：**只住宿时交通那几张自动消失**（三态退化之一）。
+def _kpi_cards(kpi, totals):
+    """七项固定顺序。缺少定位信息时不把未知里程当作零。"""
+    def money(label, field):
+        amount = totals[field]
+        return {"lab": label, "text": f"￥{amount:,.2f}", "cls": "trip-money",
+                "sub": "人民币" + _parse.amount_upper(amount, full_units=True)}
 
-    卡片数是设计 6.7 的「交通 3 张 + 住宿 2 张 + 票面合计 1 张 = 6 张」：
-    只住宿时交通 3 张（出行段数 / 总里程 / 覆盖城市）整组不出现，剩 3 张。
-    """
-    cards = []
-    if linked_n or unlinked_n:
-        cards.append({"lab": "交通行程", "count": linked_n + unlinked_n, "unit": "段",
-                      "dec": "火车、飞机及其他交通",
-                      "color": palette["accent"]})
-    if linked_n:
-        cards.append({"lab": "总里程", "count": kpi["km"], "unit": "km",
-                      "dec": f"单程最长 {kpi['max_route_km']:,} km", "color": palette["accent"]})
-        cards.append({"lab": "覆盖城市", "count": kpi["cities"], "unit": "城",
-                      "dec": f"覆盖车站 {kpi['stations']} 个", "color": palette["accent2"]})
-    if stay_n:
-        cards.append({"lab": "住宿", "count": stay_n, "unit": "张",
-                      "dec": ("共 %d 晚" % totals["nights"]) if totals["nights"] else "晚数未知",
-                      "color": palette["station"]})
-        cards.append({"lab": "住宿金额", "text": f"￥{totals['stayAmount']:,.2f}",
-                      "dec": "含全部住宿发票", "color": palette["station"]})
-    cards.append({"lab": "票面合计", "text": f"￥{totals['grandAmount']:,.2f}",
-                  "dec": totals["upper"], "color": palette["accent"], "cls": "wide"})
-    if review_count:
-        cards.append({"lab": "待复核", "count": review_count, "unit": "张",
-                      "dec": "票面字段不完整", "color": palette["map_glow"], "cls": "warn"})
-    return cards[:8]
+    def metric(label, value, unit):
+        if value is None:
+            return {"lab": label, "text": "—"}
+        return {"lab": label, "count": value, "unit": unit}
+
+    linked = totals["linkedCount"]
+    return [
+        metric("交通行程", linked + totals["unlinkedCount"], "段"),
+        money("交通金额", "transitAmount"),
+        metric("总里程", kpi["km"] if linked else None, "km"),
+        metric("覆盖城市", kpi["cities"] if linked else None, "城"),
+        metric("住宿", totals["stayCount"], "张"),
+        money("住宿金额", "stayAmount"),
+        money("票面合计", "grandAmount"),
+    ]
 
 
 def _subtitle(totals, kpi):

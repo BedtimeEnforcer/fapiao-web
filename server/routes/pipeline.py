@@ -37,7 +37,7 @@ from fastapi.responses import JSONResponse
 from . import _shared
 from . import pool as pool_routes
 
-from core import output_names, pdf_merge, vault
+from core import originals, output_names, pdf_merge, vault
 from core.rename import generate_invoice_filename  # noqa: E402
 from core.check_report import build_check_report_html, report_title  # noqa: E402
 
@@ -255,6 +255,24 @@ def _selected_rows(scan: dict, selected_ids, warnings: list, issues: list):
     return picked, skipped, ""
 
 
+@router.post("/originals")
+def check_originals(payload: dict):
+    scan, reason = pool_routes._scan_cache_get(payload.get("scan_id", ""))
+    if not scan:
+        return JSONResponse({"ok": False, "error": reason}, status_code=410)
+    issues = []
+    picked, _, error = _selected_rows(scan, payload.get("selected_ids"), [], issues)
+    if issues or error:
+        return JSONResponse({"ok": False, "error": error or issues[0]["reason"]}, status_code=400)
+    rows = []
+    for row in picked:
+        if row.get("discarded") or row.get("kind") in ("noninvoice", "unknown"):
+            continue
+        result = originals.check_row(row, _shared.UPLOAD_DIR)
+        rows.append(dict(result, row_id=row["id"], filename=row["filename"]))
+    return {"ok": True, "rows": rows}
+
+
 def _row_info(row) -> dict:
     """该行的解析结果 —— **扫描时已算好，不再第二次调用 extract_invoice_fields**。
 
@@ -408,7 +426,7 @@ def _stage_rename(rows: list, out_dir: str, warnings: list, mode: str = "copy"):
     skipped = []
 
     for r in rows:
-        path = pool_routes._row_path(r)
+        path = r.get("_rename_source") or pool_routes._row_path(r)
         try:
             new_name = generate_invoice_filename(
                 r.get("_raw") or "", _row_info(r), path, meta=r.get("_meta"))
@@ -422,7 +440,7 @@ def _stage_rename(rows: list, out_dir: str, warnings: list, mode: str = "copy"):
         # inplace：目标就在原件旁边；copy：落在 out_dir
         base_dir = os.path.dirname(path) if inplace else out_dir
         dst = os.path.join(base_dir, str(new_name or os.path.basename(path)))
-        r["original_path"] = path
+        r["original_path"] = r.get("_scan_path", r["path"])
         r["new_path"] = dst
 
         if _abspath_norm(dst) == _abspath_norm(path):
@@ -449,7 +467,13 @@ def _stage_rename(rows: list, out_dir: str, warnings: list, mode: str = "copy"):
             if inplace:
                 # ⚠️ 磁盘原件的写操作：**只改文件名**。apply_rename 只做 os.rename，
                 #    不删文件、不动内容；目标不存在时 _unique_path 原样返回 → 不加后缀。
-                res = apply_rename(path, os.path.basename(dst), mode="inplace")
+                reason = pool_routes.changed_input(dict(r, path=path))
+                if reason:
+                    raise OSError(reason)
+                res = apply_rename(path, os.path.basename(dst), mode="inplace",
+                                   digest=r.get("_digest"), tracked=r.get("_tracked"))
+                if res.get("warning"):
+                    warnings.append(res["warning"])
                 if not res.get("ok"):
                     raise OSError(res.get("reason") or "改名失败")
                 final_path = res.get("new_path") or path
@@ -465,10 +489,10 @@ def _stage_rename(rows: list, out_dir: str, warnings: list, mode: str = "copy"):
             continue
 
         if inplace:
-            # 行上 path / filename 必须跟着走：后续合并、预览、以及返回给前端的
-            # rows 都直接读它们，不同步就会指向一个已经不存在的旧路径。
-            r["path"] = final_path
-            r["filename"] = _shared.display_name(final_path)
+            # 对库内或上传来源保留独立的预览与合并路径，另用 new_path 表示原件。
+            if r.get("source_kind") not in ("vault", "upload"):
+                r["path"] = final_path
+                r["filename"] = _shared.display_name(final_path)
             r["new_path"] = final_path
 
         r["run_status"] = "renamed"
@@ -544,7 +568,7 @@ def _write_preview(payload: dict, warnings: list):
         p = os.path.join(d, f"{name}_备用.html")
         with open(p, "w", encoding="utf-8") as f:
             f.write(_preview_html(payload))
-        preview_routes.decorate(p, label=title, out_sub="发票处理输出")
+        preview_routes.decorate(p, label=title, out_sub="发票处理输出", out_dir=payload.get("out_dir", ""))
         preview_url = preview_routes.preview_url(p)
     except Exception as e:                            # 预览失败不影响主流程，但必须说出来
         warnings.append(f"收尾：预览页生成失败（{e}），结果数据仍已返回")
@@ -552,7 +576,7 @@ def _write_preview(payload: dict, warnings: list):
         p = os.path.join(d, f"{name}.html")
         with open(p, "w", encoding="utf-8") as f:
             f.write(build_check_report_html(payload, warnings, title=title))
-        preview_routes.decorate(p, label=title, out_sub="发票处理输出")
+        preview_routes.decorate(p, label=title, out_sub="发票处理输出", out_dir=payload.get("out_dir", ""))
         report_url = preview_routes.preview_url(p)
     except Exception as e:
         warnings.append(f"收尾：结果页生成失败（{e}），结果数据仍已返回")
@@ -648,7 +672,7 @@ def _run_pipeline(scan: dict, payload: dict, prog: _Progress,
         issues.append({"step": "preflight",
                        "reason": f"failure_policy 只支持 'skip'（收到 {failure_policy!r}）"})
     if act["check"] and not (expected_name or expected_tax_id):
-        warnings.append("核对：未填预设抬头/税号，本步只标记为 unknown（不影响重命名与合并）")
+        warnings.append("核对：未填写抬头或税号，本次未核对。其他操作照常执行。")
 
     # 白名单交叉校验（在任何写盘动作之前）
     picked, pre_skipped, sel_err = _selected_rows(scan, selected_ids, warnings, issues)
@@ -662,10 +686,23 @@ def _run_pipeline(scan: dict, payload: dict, prog: _Progress,
         warnings.append(f"已排除 {before - len(picked)} 份非发票或待判定文件，不计入金额和张数")
         if not picked:
             issues.append({"step": "preflight", "reason": "所选文件均为非发票或待判定文件，没有可处理的发票"})
-    if act["rename"] and rename_mode == "inplace" and any(
-            vault.is_vault_copy(r["path"]) for r in picked):
-        issues.append({"step": "preflight", "reason": "所选发票含库内副本，请在设置中选择“复制原件”再执行"})
+    confirmed = (payload.get("rename") or {}).get("originals")
     for row in picked:
+        if act["rename"] and rename_mode == "inplace":
+            if confirmed is not None:
+                status = originals.check_row(row, _shared.UPLOAD_DIR)
+                if (not isinstance(confirmed, dict) or status["state"] not in ("ready", "found")
+                        or confirmed.get(str(row["id"])) != status["path"]):
+                    issues.append({"step": "preflight", "reason": "原件状态已变化，请重新检查后确认"})
+                    continue
+                row["_rename_source"] = status["path"]
+                row["_tracked"] = status.get("previous")
+                if row.get("source_kind") == "file":
+                    row["_scan_path"] = row["path"]
+                    row["path"] = status["path"]
+                    row["filename"] = _shared.display_name(row["path"])
+            elif vault.is_vault_copy(row["path"]) or row.get("source_kind") == "upload":
+                issues.append({"step": "preflight", "reason": "库内副本或上传文件需先确认原件位置"})
         reason = pool_routes.changed_input(row)
         if reason:
             issues.append({"step": "preflight", "reason": reason})
@@ -878,7 +915,8 @@ def run(payload: dict):
     dry_run = bool(payload.get("dry_run"))
 
     try:
-        key = _idem_key(scan_id, selected_ids, actions, out_dir, rename_mode,
+        key = _idem_key(scan_id, selected_ids, actions, out_dir,
+                        (rename_mode, (payload.get("rename") or {}).get("originals")),
                         chk.get("expected_name"), chk.get("expected_tax_id"),
                         failure_policy, dry_run)
     except TypeError:

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>报销助手 · Web 版</title>
+<title>报销助手</title>
 <link rel="icon" type="image/svg+xml" href="/static/assets/favicon.svg">
 <link rel="mask-icon" href="/static/assets/favicon.svg" color="#3B5BDB">
 <link rel="stylesheet" href="/static/css/theme.css?v=__ASSET_VERSION__">
@@ -24,7 +24,12 @@
     <!-- 顶栏 -->
     <header class="topbar">
       <div class="page-title">
-        <span class="accent-bar"></span>
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM9 7h6M9 11h3m-2 3 1.5 1.5L15 12"/>
+          </svg>
+        </span>
+        <strong class="product-name">报销助手</strong>
         <h2 id="pageTitle">发票工作台</h2>
         <span class="sub" id="pageSub">核对抬头、整理票据、生成行程单</span>
       </div>
@@ -76,14 +81,17 @@
             <!-- 有数据时的 52px 工具条 -->
             <div class="wb-bar" id="wbBar" hidden>
               <input type="file" id="wbFileInput" multiple accept=".pdf,.ofd" hidden>
-              <span class="wb-tip" id="wbTip">拖入发票，或点右侧按钮添加</span>
+              <div class="batch-heading">
+                <strong>本次报销</strong>
+                <span class="wb-tip" id="wbTip" role="status"></span>
+              </div>
               <div class="wb-bar-actions">
-                <button class="btn" id="wbPickFiles">选择文件</button>
+                <button class="btn" id="wbPickFiles">＋ 添加文件</button>
                 <button class="btn" id="wbPickFolder">选择文件夹</button>
                 <!-- 从发票库导入（v0.6）：不弹自定义弹窗，直接切到发票库视图，
                      由用户在那里勾完再点「导入到工作台 (N)」。库为空时也照样切过去
                      —— 那边有「工作台上跑完一批发票，它们会自动进这里」的空态说明。 -->
-                <button class="btn" id="wbVaultImport">从发票库导入</button>
+                <button class="btn" id="wbVaultImport">从库导入</button>
                 <button class="btn btn-ghost" id="wbClear" title="仅清空当前列表，发票库和原件保留">清空工作台</button>
               </div>
             </div>
@@ -99,8 +107,8 @@
                   <path d="m70 60 5 5 9-10" stroke="var(--bg-1)" stroke-width="3"/>
                 </svg>
                 <div class="we-hero-text">
-                  <h3>拖入发票，开始整理</h3>
-                  <p>支持 PDF 和 OFD，可一次添加多张。导入后自动保存副本到本机发票库。</p>
+                  <h3>拖入票据，开始报销</h3>
+                  <p>支持 PDF 和 OFD。导入时自动查重，设置抬头后自动核对。材料单独保留，不计入金额。</p>
                 </div>
                 <div class="dz-actions">
                   <button class="btn btn-primary" id="wePickFiles">选择文件</button>
@@ -117,7 +125,7 @@
                 </button>
                 <details class="we-types">
                   <summary>支持哪些票据？</summary>
-                  <p>火车票、机票、客运服务、住宿、餐饮和其他普通发票。行程单等辅助材料不计入发票合计。</p>
+                  <p>支持交通、住宿、餐饮和其他普通发票。副本保留在本机。需要原地改名时，请用「选择文件」或「选择文件夹」导入。</p>
                 </details>
               </div>
               <!-- 首次运行提示条：**只在空状态里**。有数据时整块 #wbEmpty 被
@@ -144,15 +152,22 @@
                    `.value` 语义一个字没变（仍是 'YYYY-MM-DD'，仍对 change 事件响应，
                    脚本赋值 + dispatchEvent(new Event('change')) 照常生效），
                    只是点它们不再弹原生面板，改弹 app.js 自绘的日历浮层（.dt-pop）。 -->
-              <div class="date-range" title="按开票日期区间筛选">
+              <div class="filter-fields">
+              <div class="date-range">
+                <select id="wbDateMode" aria-label="筛选日期类型" title="行程日按交通出行日、酒店入住日筛选">
+                  <option value="invoice">开票日</option>
+                  <option value="journey">行程日</option>
+                </select>
                 <input type="text" id="wbDateFrom" aria-label="开始日期，格式 YYYY-MM-DD" placeholder="YYYY-MM-DD" readonly inputmode="none">
                 <span class="dr-sep">至</span>
                 <input type="text" id="wbDateTo" aria-label="结束日期，格式 YYYY-MM-DD" placeholder="YYYY-MM-DD" readonly inputmode="none">
               </div>
-              <select id="wbStatus" title="按信息完整度筛选">
+              <select id="wbStatus" aria-label="筛选行程或核对状态" title="筛选行程或核对状态">
                 <option value="all">全部状态</option>
-                <option value="complete">信息完整</option>
-                <option value="missing">信息待补充</option>
+                <option value="complete">行程完整</option>
+                <option value="missing">行程待补</option>
+                <option value="issues">核对异常</option>
+                <option value="copies">有重复副本</option>
               </select>
               <div class="mini-search">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -163,6 +178,7 @@
                        title="模糊搜索：文件名 / 销售方 / 购买方 / 金额 / 日期 / 车次 / 车站 / 乘客 / 酒店名 等全部已解析字段">
               </div>
               <button class="btn btn-ghost" id="wbReset" title="重置全部筛选">重置</button>
+              </div>
             </div>
 
             <!-- 主表格（占满剩余高度，行高 32px）-->
@@ -170,13 +186,13 @@
               <table class="grid" id="wbGrid">
                 <thead id="wbThead">
                   <tr>
-                    <th class="col-pick"><input type="checkbox" id="wbPickAll" title="全选 / 取消全选"></th>
+                    <th class="col-pick"><input type="checkbox" id="wbPickAll" aria-label="全选当前筛选的发票" title="全选或取消当前筛选内的发票"></th>
                     <th class="col-dot"></th>
                     <th data-sort="filename" class="sortable col-fname">文件名</th>
-                    <th class="col-type">发票类型</th>
+                    <th class="col-type">票据类型</th>
                     <th data-sort="date" class="sortable col-date">开票日期</th>
                     <th data-sort="seller" class="sortable col-seller">销售方</th>
-                    <th data-sort="travel_date" class="sortable col-travel-date">乘车日期时间</th>
+                    <th data-sort="travel_date" class="sortable col-travel-date">行程日 / 入住日</th>
                     <th data-sort="amount" class="sortable col-amount">金额</th>
                     <th data-sort="parse_status" class="sortable col-check">解析状态</th>
                     <th class="col-info">行程信息</th>
@@ -390,7 +406,7 @@
                   <span class="se-head-bar" aria-hidden="true"></span>
                   <div class="se-head-text">
                     <h2 class="se-title">设置</h2>
-                    <p class="se-sub">抬头、输出目录与执行偏好都在这；改完即存，下次打开还在。</p>
+                    <p class="se-sub">更改会自动保存在本机。</p>
                   </div>
                   <!-- 2026-10-11：左侧栏整个删除后，「设置」原本唯一的返回出口（那个导航项）
                        也没了。顶栏齿轮可以再点一次回工作台，但用户不是技术用户，
@@ -413,10 +429,10 @@
                           <label for="seTax">纳税人识别号</label>
                           <input type="text" id="seTax" placeholder="统一社会信用代码" autocomplete="off">
                         </div>
-                        <p class="se-hint" id="seHintHeader" hidden>还没填抬头 —— 核对这一步会标成「未设置核对预设」，填一次就记住。</p>
+                        <p class="se-hint" id="seHintHeader" hidden>可填写单位名称或税号，至少填写一项即可核对。</p>
                       </div>
                       <div class="se-note">
-                        <p class="se-note-d">核对这一步用它比对购买方名称与税号；填一次就记住，下次打开还在。</p>
+                        <p class="se-note-d">核对时会将发票上的购买方信息与这里填写的内容逐项比对。</p>
                       </div>
                     </div>
                   </section>
@@ -437,7 +453,7 @@
                         </div>
                       </div>
                       <div class="se-note">
-                        <p class="se-note-d">重命名后的文件、合并 PDF、行程单都放这里；留空则用系统默认。</p>
+                        <p class="se-note-d">合并的 PDF、复制改名的文件和手动保存的报告放在这里。原地改名不改变原件位置。</p>
                       </div>
                     </div>
                   </section>
@@ -451,21 +467,14 @@
                           <span class="se-lab">重命名方式</span>
                           <div class="se-seg-group" id="seRenameMode">
                             <button class="se-seg" id="seRenameCopy" data-v="copy">复制原件（原件不动）</button>
-                            <button class="se-seg" id="seRenameMove" data-v="inplace">修改原件</button>
-                          </div>
-                        </div>
-                        <div class="se-field">
-                          <span class="se-lab">失败策略</span>
-                          <div class="se-seg-group" id="sePolicy">
-                            <button class="se-seg" id="sePolicySkip" data-v="skip">跳过继续</button>
-                            <button class="se-seg" id="sePolicyStop" data-v="stop" disabled title="暂未开放：目前只能在步骤之间停">停下问我</button>
+                            <button class="se-seg" id="seRenameMove" data-v="inplace">原地重命名</button>
                           </div>
                         </div>
                       </div>
                       <div class="se-note">
-                        <p class="se-note-d">「复制原件」= 原件一个字节都不动，新名字的副本写进输出目录。</p>
-                        <p class="se-note-d">「修改原件」= <b>直接改磁盘上原件自己的文件名</b>；文件内容不动，也不会多出第二份副本。</p>
-                        <p class="se-note-d">置灰的那项是当前流水线做不到的事 —— 「停下问我」只能在步骤之间停，所以先不提供。</p>
+                        <p class="se-note-d">复制后改名会把新文件放进输出目录，原件不动。</p>
+                        <p class="se-note-d">原地重命名会先核对原件位置，确认后只改原件文件名。库内备份保持不变。</p>
+                        <p class="se-note-d">单张处理失败会继续处理其他票据，请在报告中检查失败项。</p>
                       </div>
                     </div>
                   </section>
@@ -482,9 +491,16 @@
                             <button class="se-seg" id="seThemeLight" data-v="light">浅色</button>
                           </div>
                         </div>
+                        <div class="se-field">
+                          <span class="se-lab">列表密度</span>
+                          <div class="se-seg-group" id="seDensity" role="group" aria-label="列表密度">
+                            <button class="se-seg" data-v="compact">紧凑</button>
+                            <button class="se-seg" data-v="normal">常规</button>
+                          </div>
+                        </div>
                       </div>
                       <div class="se-note">
-                        <p class="se-note-d">顶栏右上角的月亮图标也能随时切换，两处状态是同一个。</p>
+                        <p class="se-note-d">紧凑模式适合一次核对较多票据，常规模式增加行间距。</p>
                       </div>
                     </div>
                   </section>
@@ -535,7 +551,7 @@
                 <span class="se-head-bar"></span>
                 <div class="se-head-text">
                   <h2 class="se-title">发票库</h2>
-                  <p class="se-sub">库是软件自己留的副本，磁盘原件不动</p>
+                  <p class="se-sub">预览使用库内备份。点击原件状态可定位或恢复文件。</p>
                 </div>
                 <button type="button" class="se-back" id="vaultBack">← 返回工作台</button>
               </header>
@@ -560,9 +576,11 @@
                 </div>
                 <div class="chips" id="vaultChips"></div>
                 <div class="spacer"></div>
-                <button class="btn btn-err" id="vaultDelSel" disabled>删除选中 (0)</button>
-                <button class="btn btn-ghost" id="vaultClearAll">一键清空</button>
-                <button class="btn btn-primary" id="vaultImport" disabled>导入到工作台 (0)</button>
+                <div class="vault-actions">
+                  <button class="btn btn-err" id="vaultDelSel" disabled>删除选中 (0)</button>
+                  <button class="btn btn-ghost" id="vaultClearAll">清空库…</button>
+                  <button class="btn btn-primary" id="vaultImport" disabled>导入到工作台 (0)</button>
+                </div>
               </div>
 
               <!-- 主表格：两处列表共用信息完整度口径。 -->
@@ -572,11 +590,12 @@
                     <tr>
                       <th class="col-pick"><input type="checkbox" id="vaultPickAll" title="全选当前 200 行"></th>
                       <th class="col-kind">票种</th>
-                      <th>文件名</th>
+                      <th>备份文件名</th>
                       <th class="col-date">开票日期</th>
                       <th class="col-seller">销售方</th>
                       <th class="col-amount">金额</th>
                       <th class="col-info">信息完整度</th>
+                      <th class="col-original">原件状态</th>
                       <th class="col-date">入库时间</th>
                       <th class="col-op">操作</th>
                     </tr>
@@ -630,17 +649,7 @@
       </aside>
     </div>
 
-    <!-- 底部操作栏：工作台流水线（v0.4 批次 2 · v0.7 按用户第 ⑨ 条重排
-         · 2026-10-12 第 ⑩ 轮：4 个开关 + 2 个动作按钮收成**同一横排**）
-         结构：
-           #wbProg（.wb-prog，默认 hidden）全屏解析进度（第 ⑦/⑩ 条）
-           .wb-bars 单横排：
-             左 = #wbToggles（.wb-toggles）4 个功能卡，一列排开、靠左
-             右 = #wbRunbox（.wb-runbox）执行区：已选统计 + 执行说明 + 开始(N) / 生成行程单
-                  （两颗按钮靠右）
-         ⚠️ 开关的**排列顺序与执行顺序无关**：后端与前端都按刚性固定的
-            「查重 → 核对 → 重命名 → 合并」跑（PIPELINE_ORDER）。挪位置不改任何逻辑。
-            （原来每个开关上的 1/2/3/4 序号徽章与前端方框已按用户第 ⑩ 条删除。） -->
+    <!-- 导入完成后只显示选择范围和两个出口，组合操作在面板中按次选择。 -->
     <footer class="actionbar" id="wbActionbar" hidden>
 
       <!-- 导入/解析进度：先埋 job_id，再每 400ms 轮询 /api/pool/scan/status
@@ -653,37 +662,48 @@
       </div>
 
       <div class="wb-bars">
-        <div class="wb-toggles" id="wbToggles">
-          <button type="button" class="wb-toggle" id="wbTglDedup" data-act="dedup"
-                  aria-pressed="false" title="同票只保留代表件，其余标记为跳过（第 1 步）">查重</button>
-          <button type="button" class="wb-toggle" id="wbTglCheck" data-act="check"
-                  aria-pressed="true" title="用设置中的抬头或税号核对购买方（第 2 步）">核对抬头</button>
-          <button type="button" class="wb-toggle" id="wbTglRename" data-act="rename"
-                  aria-pressed="false" title="按票面内容生成新文件名（第 3 步）">重命名</button>
-          <button type="button" class="wb-toggle" id="wbTglMerge" data-act="merge"
-                  aria-pressed="false" title="把代表件合并成一个 PDF（第 4 步）">合并 PDF</button>
-        </div>
-
         <div class="wb-runbox" id="wbRunbox">
-          <div class="action-info" id="wbActionInfo">已选 0 张 · 合计 ￥0.00</div>
-          <button class="action-info wb-runnote" id="wbRunNote" type="button" title="查看执行设置"></button>
+          <div class="action-info" id="wbActionInfo" aria-live="polite"></div>
+          <button class="wb-runnote" id="wbRunNote" type="button"></button>
           <div class="wb-runbtns">
-            <button class="btn btn-action" id="wbRunBtn">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-                   stroke-linecap="round" stroke-linejoin="round">
-                <path d="M5 3l14 9-14 9V3z"/>
-              </svg>
-              <span id="wbRunLabel">开始 (0)</span>
-            </button>
             <div class="wb-trip-control">
               <button class="btn" id="wbTripBtn" type="button" aria-expanded="false"
                       aria-controls="wbTripMenu" aria-haspopup="true">生成行程单</button>
               <div class="wb-trip-menu" id="wbTripMenu" role="group" aria-label="选择行程单生成范围" hidden>
-                <button type="button" data-trip-scope="all">
-                  <strong>工作台全部交通与住宿票</strong><span>不受当前筛选和勾选影响</span>
-                </button>
                 <button type="button" data-trip-scope="selected">
-                  <strong>仅当前勾选的行程票</strong><span>其他票种自动排除</span>
+                  <strong>当前选中的行程票</strong><span>仅交通与住宿票</span>
+                </button>
+                <button type="button" data-trip-scope="all">
+                  <strong>全批交通与住宿票</strong><span>忽略筛选与勾选</span>
+                </button>
+              </div>
+            </div>
+            <div class="wb-process">
+              <button type="button" class="btn btn-action" id="wbRunBtn" aria-controls="wbProcessMenu" aria-expanded="false">
+                <span id="wbRunLabel">处理所选</span>
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m3 10 5-5 5 5"/></svg>
+              </button>
+              <div id="wbProcessMenu" role="group" aria-label="处理所选发票" hidden>
+                <div id="wbProcessScope"></div>
+                <button type="button" data-quick="merge">
+                  <svg viewBox="0 0 24 24"><rect x="8" y="3" width="13" height="15" rx="2"/><path d="M4 7v12a2 2 0 0 0 2 2h11M11 8h7m-7 4h5"/></svg>
+                  合并 PDF<span>按列表顺序</span>
+                </button>
+                <button type="button" data-quick="rename">
+                  <svg viewBox="0 0 24 24"><path d="m4 15 12-12 5 5L9 20l-6 1zM13 6l5 5M14 21h7"/></svg>
+                  批量重命名<span>选择方式</span>
+                </button>
+                <button type="button" data-quick="check">
+                  <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8m-8 6 3 3 5-6"/></svg>
+                  核对抬头<span id="wbCheckHint"></span>
+                </button>
+                <button type="button" data-quick="dedup">
+                  <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6M7 10h6"/></svg>
+                  重新查重<span>生成报告</span>
+                </button>
+                <button type="button" data-quick="custom">
+                  <svg viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 18h10m4 0h4"/><circle cx="9" cy="6" r="2.5"/><circle cx="15" cy="18" r="2.5"/></svg>
+                  组合处理<span>自选多项</span>
                 </button>
               </div>
             </div>
@@ -745,6 +765,42 @@
   </div>
 </div>
 
+  <dialog id="wbPlan" class="originals" aria-labelledby="wbPlanTitle">
+    <h3 id="wbPlanTitle"></h3>
+    <p id="wbPlanScope"></p>
+    <fieldset id="wbSteps">
+      <legend>执行顺序</legend>
+      <label><input type="checkbox" value="dedup">查重</label>
+      <label><input type="checkbox" value="check">核对抬头</label>
+      <label><input type="checkbox" value="rename">重命名</label>
+      <label><input type="checkbox" value="merge">合并 PDF</label>
+    </fieldset>
+    <fieldset id="wbRenameModes">
+      <legend>本次重命名方式</legend>
+      <label><input type="radio" name="wbMode" value="inplace">原地改名</label>
+      <label><input type="radio" name="wbMode" value="copy">复制后改名</label>
+    </fieldset>
+    <p id="wbPlanNote" aria-live="polite"></p>
+    <footer><button type="button" class="btn" id="wbPlanCancel">取消</button>
+      <button type="button" class="btn btn-primary" id="wbPlanRun"></button></footer>
+  </dialog>
+  <dialog id="wbReview" class="originals" aria-labelledby="wbReviewTitle">
+    <h3 id="wbReviewTitle">确认合并范围</h3>
+    <p id="wbReviewNote"></p>
+    <section></section>
+    <footer><button type="button" class="btn" id="wbReviewCancel">返回</button>
+      <button type="button" class="btn" id="wbReviewAll"></button>
+      <button type="button" class="btn btn-primary" id="wbReviewPass"></button></footer>
+  </dialog>
+  <dialog id="wbNoHeader" aria-labelledby="noHeaderTitle">
+  <h3 id="noHeaderTitle">还没有填写核对抬头</h3>
+  <p>填写单位名称或税号后才能核对。也可以只执行其他所选操作，跳过本次核对。</p>
+  <form method="dialog">
+    <button class="btn btn-ghost" value="cancel">取消</button>
+    <button class="btn" id="wbSkipCheck" type="button">跳过核对</button>
+    <button class="btn btn-primary" id="wbSetHeader" type="button">填写抬头</button>
+  </form>
+</dialog>
 <dialog id="wbRecords" aria-labelledby="wbRecordsTitle">
   <div class="records-head">
     <h3 id="wbRecordsTitle">本次使用记录</h3>
@@ -761,6 +817,7 @@
 <script src="/static/js/journey.js?v=__ASSET_VERSION__"></script>
 <script src="/static/js/generic.js?v=__ASSET_VERSION__"></script>
 <script src="/static/js/settings.js?v=__ASSET_VERSION__"></script>
+<script src="/static/js/originals.js?v=__ASSET_VERSION__"></script>
 <script src="/static/js/workbench.js?v=__ASSET_VERSION__"></script>
 <!-- 发票库视图依赖 app.js 的通用状态与工具；主界面在 DOMContentLoaded 时统一接线。 -->
 <script src="/static/js/vault.js?v=__ASSET_VERSION__"></script>

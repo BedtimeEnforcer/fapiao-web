@@ -268,7 +268,7 @@ table.dt td.d{color:var(--text-dim)}
 table.dt td.d i{display:block;font-style:normal;color:var(--text-faint);font-size:10.5px;margin-top:2px}
 table.dt td.seq{color:var(--text-faint)}
 table.dt td.tr{color:var(--accent-soft);font-weight:600}
-table.dt td.num{text-align:right;font-variant-numeric:tabular-nums}
+table.dt th.num,table.dt td.num{text-align:right;font-variant-numeric:tabular-nums}
 table.dt td.inv{font-size:10.5px;color:var(--text-dim);letter-spacing:.3px}
 table.dt .amt{color:var(--accent-soft);font-weight:600}
 table.dt .kbd{display:block;font-style:normal;margin-top:3px;font-size:10px;padding:1px 6px;
@@ -369,8 +369,7 @@ function renderKpis(cards){
   $('#kpis').innerHTML = (cards || []).map(c => {
     const inner = (c.text !== undefined && c.text !== null && c.text !== '')
       ? String(c.text)
-      : '<span data-count="' + c.count + '"' +
-        (c.dec ? ' data-dec="' + c.dec + '"' : '') + '>0</span>';
+      : fmt(c.count, Number.isInteger(c.dec) ? c.dec : 0);
     return '<div class="kpi reveal ' + (c.cls || '') + '" style="--k-c:' + (c.color || pal.accent) + '">' +
       '<div class="lab">' + c.lab + '</div>' +
       '<div class="val">' + inner + (c.unit ? '<span class="unit">' + c.unit + '</span>' : '') + '</div>' +
@@ -379,22 +378,10 @@ function renderKpis(cards){
   }).join('');
 }
 
-/* ================= 入场动画 + 数字滚动 ================= */
+/* 首次绘制即显示最终金额、页数与张数，避免截屏、打印出现中间值。 */
 function initReveal(){
-  const io = new IntersectionObserver(es => es.forEach(e => {
-    if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
-  }), {threshold: .12});
-  document.querySelectorAll('.reveal, .panel').forEach(el => io.observe(el));
-  document.querySelectorAll('.bar span').forEach(el => setTimeout(() => { el.style.width = el.dataset.w + '%'; }, 220));
-  const t0 = performance.now();
-  document.querySelectorAll('[data-count]').forEach(el => {
-    const target = parseFloat(el.dataset.count) || 0, dec = parseInt(el.dataset.dec || '0', 10);
-    (function step(t){
-      const kk = Math.min(1, (t - t0) / 1200), e = 1 - Math.pow(1 - kk, 3);
-      el.textContent = fmt(target * e, dec);
-      if (kk < 1) requestAnimationFrame(step);
-    })(t0);
-  });
+  document.querySelectorAll('.reveal, .panel').forEach(el => el.classList.add('in'));
+  document.querySelectorAll('.bar span').forEach(el => { el.style.width = el.dataset.w + '%'; });
 }
 
 /* ================= 明细视图切换 + 打印 ================= */
@@ -459,28 +446,62 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
 }
 __SHARED_CSS__
 __MODULE_CSS__
+@media screen {
+  :root{--radius:12px;--text-faint:#adbed3;--panel-border:#2c3a4e;--text-dim:#c2cddd}
+  .bg{background:#101823}
+  .bg::before,.bg::after,.orb,.kpi::after,.kpi::before{display:none}
+  .wrap{padding:26px clamp(16px,3vw,48px) 100px}
+  .hero{gap:12px;margin-bottom:16px;padding-bottom:18px;align-items:center}
+  .hero h1{font-size:25px;font-weight:650;color:var(--text);background:none;-webkit-text-fill-color:currentColor;filter:none}
+  .hero h1 .ic{color:#8abaff;filter:none;margin-right:10px}
+  .hero h1 .ic svg{width:25px;height:25px}
+  .hero .sub{font-size:14px;line-height:1.7}
+  .hero .chips{gap:14px}
+  .hero .chip{padding:0;color:var(--text-dim);background:none;border:0;box-shadow:none}
+  .hero .chip .dot{display:none}
+  #kpis{grid-template-columns:repeat(auto-fit,minmax(min(148px,100%),1fr));gap:1px;margin-bottom:16px;
+    background:var(--panel-border);border:1px solid var(--panel-border);border-radius:12px;overflow:hidden}
+  #kpis:empty{display:none}
+  #kpis .kpi{background:#192434;border:none;border-radius:0;box-shadow:none;padding:15px 16px;transform:none}
+  .kpi .val{font-size:23px;font-weight:650;color:var(--text);text-shadow:none;letter-spacing:0;font-variant-numeric:tabular-nums}
+  #kpis .attention .val{color:var(--k-c)}
+  .kpi .sub{margin-top:6px;font-size:12px}
+  .panel{background:#192434;box-shadow:none;border-color:var(--panel-border)}
+  .panel + .panel{margin-top:16px}
+  .grid > .panel + .panel,.trip-chart-grid > .panel + .panel{margin-top:0}
+  .panel > .hint{margin:6px 0 14px}
+  .panel .kv-row b{overflow-wrap:anywhere}
+  .panel .vd,.panel .amt{font-variant-numeric:tabular-nums}
+  .hero:has(+ #kpis) .chips:empty{display:none}
+  .panel h2::before{box-shadow:none}
+  .reveal.in{transition:none}
+}
+.hero-summary{min-width:0;max-width:100%}
+.hero-summary:has(.upper-amount) .chips{gap:6px 20px}
+.hero-summary:has(.upper-amount) .chip{font-size:15px;line-height:1.55}
+.hero-summary:has(.upper-amount) .chip b{font-size:16px;font-variant-numeric:tabular-nums}
+.upper-amount{margin-top:5px;font-size:18px;font-weight:650;color:var(--accent-soft);letter-spacing:1px;text-align:right}
+@media(max-width:760px){
+  .hero-summary:has(.upper-amount) .chips{justify-content:flex-start}
+  .upper-amount{text-align:left;font-size:16px}
+}
+@media print{
+  .hero-summary:has(.upper-amount) .chip{padding:0;background:none;border:none}
+  .upper-amount{color:#111827}
+}
 </style>
 </head>
 <body>
 <div class="bg"><span class="orb a"></span><span class="orb b"></span><span class="orb c"></span></div>
 
 <div class="wrap">
-  <header class="hero">
-    <div>
-      <h1><span class="ic">__HERO_ICON__</span>__TITLE__</h1>
-      <div class="sub">__SUBTITLE__</div>
-    </div>
-    <div class="chips" id="chips"></div>
-  </header>
+__PAGE_HEADER__
 
   <section class="kpis" id="kpis"></section>
 
 __BODY__
 
-  <footer>
-    <div>__FOOTER_LEFT__</div>
-    <div class="r">__FOOTER_RIGHT__<br><span class="seal"><i></i>本机离线渲染 · 无外部请求</span></div>
-  </footer>
+  __PAGE_FOOTER__
 </div>
 
 __ECHARTS_BLOCK__
@@ -496,12 +517,28 @@ __APP_JS__
 """
 
 
+_REPORT_HEADER = """  <header class="hero">
+    <div>
+      <h1><span class="ic">__HERO_ICON__</span>__TITLE__</h1>
+      __SUBTITLE__
+    </div>
+    <div class="hero-summary"><div class="chips" id="chips"></div>__AMOUNT_TEXT__</div>
+  </header>"""
+
+
 def render_page(*, head_title, palette, module_css, hero_icon, title, subtitle,
                 body, footer_left, footer_right, app_js, echarts_js=None,
-                payload_json=""):
+                payload_json="", amount_text="", map_credit=""):
     """把数据与资源填进页面骨架，返回完整 HTML 文本。"""
     pal = palette
+    footer = ""
+    if footer_left or footer_right:
+        footer = (f'<footer><div>{footer_left}</div><div class="r">{footer_right}'
+                  '<br><span class="seal"><i></i>本机离线渲染 · 无外部请求</span></div></footer>')
+    header = (_REPORT_HEADER if hero_icon is not None else
+              '<header class="hero title-only"><h1>__TITLE__</h1></header>')
     doc = (PAGE_TEMPLATE
+           .replace("__PAGE_HEADER__", header)
            .replace("__HEAD_TITLE__", esc(head_title))
            .replace("__BG_FROM__", pal["bg_from"]).replace("__BG_TO__", pal["bg_to"])
            .replace("__PANEL__", pal["panel"]).replace("__PANEL_BORDER__", pal["panel_border"])
@@ -511,14 +548,16 @@ def render_page(*, head_title, palette, module_css, hero_icon, title, subtitle,
            .replace("__TEXT__", pal["text"])
            .replace("__SHARED_CSS__", SHARED_CSS)
            .replace("__MODULE_CSS__", module_css)
-           .replace("__HERO_ICON__", hero_icon)
+           .replace("__HERO_ICON__", hero_icon or "")
            .replace("__TITLE__", esc(title))
-           .replace("__SUBTITLE__", esc(subtitle))
+           .replace("__SUBTITLE__", f'<div class="sub">{esc(subtitle)}</div>' if subtitle else "")
+           .replace("__AMOUNT_TEXT__", f'<div class="upper-amount">人民币{esc(amount_text)}</div>' if amount_text else "")
            .replace("__BODY__", body)
-           .replace("__FOOTER_LEFT__", footer_left)
-           .replace("__FOOTER_RIGHT__", footer_right)
+           .replace("__PAGE_FOOTER__", footer)
            .replace("__PAYLOAD__", payload_json)
            .replace("__APP_JS__", BASE_APP_JS + "\n" + app_js))
+    if map_credit:
+        doc = doc.replace("</head>", f'<meta name="source" content="{esc(map_credit)}">\n</head>', 1)
     if echarts_js:
         doc = doc.replace("__ECHARTS_BLOCK__", "<script>" + echarts_js + "</script>")
     else:

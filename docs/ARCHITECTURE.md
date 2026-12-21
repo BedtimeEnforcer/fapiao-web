@@ -1,6 +1,6 @@
 # 架构与数据流
 
-报销助手采用本机 HTTP 服务和浏览器界面。PyInstaller 将解释器、业务模块和静态资源放入单个 exe；运行时解压资源，用户数据保存在当前 Windows 用户目录。
+报销助手采用本机 HTTP 服务和独立窗口界面。PyInstaller 将解释器、业务模块和静态资源放入单个 exe；运行时解压资源，用户数据保存在当前 Windows 用户目录。
 
 ```mermaid
 flowchart TD
@@ -26,7 +26,7 @@ flowchart TD
 
 | 层 | 主要模块 | 职责 |
 | --- | --- | --- |
-| 入口 | `server/main.py` | 本机绑定、Host 和写请求 Origin 约束、路由和静态资源、就绪后打开浏览器 |
+| 入口 | `server/main.py` | 本机绑定、Host 和写请求 Origin 约束、路由和静态资源、源码版就绪后打开浏览器，发行版由 server/desktop.py 运行内置窗口并管理退出 |
 | HTTP | `routes/pool.py`、`pipeline.py`、`vault.py`、`trip.py` | 文件入口、扫描快照、操作编排、发票库和报告接口 |
 | 解析 | `core/parse.py`、`facets.py` | PDF/OFD 字段提取、分类与元数据，不依赖界面 |
 | 行程 | `core/journey_info.py`、`trip.py`、`trip_summary.py`、`trip_html.py` | 完整度、人工补充、交通住宿关联、报告和地图 |

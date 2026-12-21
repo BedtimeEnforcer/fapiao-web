@@ -16,20 +16,15 @@
 `TH.vehicle_icon_svg` / `TH._MODULE_CSS` / 地图与图表的既有做法），
 这里自行拼装分区，并让 `include_map` 与 `include_charts` 真正互相独立。
 
-⚠️ `trainmap_html._APP_JS` 是「地图 + 4 图」一整块字符串，**没法只取其中一半**。
-直接复用会让 `include_map=False, include_charts=True` 这种组合退化不掉地图，
-而要求里这两个开关必须独立。所以本模块自带一份地图脚本与图表脚本
-（做法与实测结论照搬：`animationDurationUpdate: 0` 消除漫游错位、
-漫游期间摘掉 `shadowBlur` 保帧率、`transparent` 而非 `opacity:0` 让站名标签可见）。
+地图使用两种行程单共用的离线组件，图表脚本按需独立嵌入。
 """
 from __future__ import annotations
 
 import json
 import os
-import time
 
 from . import report_html as R
-from . import trainmap as T
+from . import route_map
 from . import trainmap_html as TH
 
 __all__ = [
@@ -178,11 +173,15 @@ def _transit_card(leg, palette):
         tags.append('<span class="tag tag-warn">待复核</span>')
     label = {"train": "火车", "air": "飞机", "taxi": "打车", "bus": "大巴"}.get(mode, "交通")
     detail = leg.get("unlinkedReason") or leg.get("item") or ""
+    air_action = ("修改行程信息" if leg["from"]["raw"] and leg["to"]["raw"]
+                  and leg["passenger"] and leg["date"] else "补充行程信息")
     edit_air = (f'<button class="trip-air-edit" type="button" data-air-edit '
                 f'data-from="{_esc(leg["from"]["raw"])}" '
                 f'data-to="{_esc(leg["to"]["raw"])}" '
+                f'data-from-airport="{_esc(leg.get("fromAirport") or "")}" '
+                f'data-to-airport="{_esc(leg.get("toAirport") or "")}" '
                 f'data-passenger="{_esc(leg["passenger"])}" '
-                f'data-travel-date="{_esc(leg["date"])}">补充行程信息</button>'
+                f'data-travel-date="{_esc(leg["date"])}">{air_action}</button>'
                 if mode == "air" and leg.get("vaultId") else "")
     meta_label = leg["passenger"] or detail or leg["fareLabel"] or ""
     return (
@@ -224,12 +223,12 @@ def _stay_card(stay):
         f'{nights}</div>'
         '<div class="stay-date-edit">'
         f'<label>入住 <input type="text" data-stay-display="checkin" value="{_esc(checkin)}" '
-        f'placeholder="YYYY-MM-DD" readonly{disabled}>'
+        f'placeholder="待补" readonly{disabled}>'
         f'<input class="stay-picker" type="date" data-stay-date="checkin" '
         f'value="{_esc(checkin)}" tabindex="-1" aria-hidden="true"{disabled}></label>'
         '<span class="arw">→</span>'
         f'<label>退房 <input type="text" data-stay-display="checkout" value="{_esc(checkout)}" '
-        f'placeholder="YYYY-MM-DD" readonly{disabled}>'
+        f'placeholder="待补" readonly{disabled}>'
         f'<input class="stay-picker" type="date" data-stay-date="checkout" '
         f'value="{_esc(checkout)}" tabindex="-1" aria-hidden="true"{disabled}></label>'
         '</div>'
@@ -241,7 +240,7 @@ def _stay_card(stay):
 
 
 def _timeline_html(payload):
-    """交通在左、住宿在右，按行程顺序交错排列，不为缺席的一侧造空卡。"""
+    """按日期逐行展示，单一类别占满一行；混合时交通靠左，住宿靠右。"""
     transit = payload.get("timeline") or []
     stays = payload.get("stay") or []
     if not transit and not stays:
@@ -303,17 +302,16 @@ def _linked_table_html(payload):
             f'<td>{_esc(leg["to"]["raw"] or "未知")}</td>'
             f'<td class="num">{_fmt_km(leg["km"])}</td>'
             f'<td class="num">{_fmt_money(leg["amount"])}</td>'
-            f'<td class="inv">{_esc(leg["invoiceNo"] or "—")}</td>'
             '</tr>')
     total = sum(x["amount"] for x in rows)
     return (
         '<table class="dt"><thead><tr>'
         '<th>序号</th><th>出发日期</th><th>时间</th><th>车次 / 航班</th>'
-        '<th>出发地</th><th>到达地</th><th>里程(km)</th><th>金额</th><th>发票号码</th>'
+        '<th>出发地</th><th>到达地</th><th class="num">里程(km)</th><th class="num">金额</th>'
         '</tr></thead><tbody>'
         + "".join(body)
         + f'</tbody><tfoot><tr><td colspan="7">交通行程合计 {len(rows)} 段</td>'
-          f'<td class="num">{_fmt_money(total)}</td><td></td></tr></tfoot></table>')
+          f'<td class="num">{_fmt_money(total)}</td></tr></tfoot></table>')
 
 
 def _unlinked_table_html(payload):
@@ -335,7 +333,6 @@ def _unlinked_table_html(payload):
             f'<td>{_esc(leg["from"]["raw"] or "—")}</td>'
             f'<td>{_esc(leg["to"]["raw"] or "—")}</td>'
             f'<td class="num">{_fmt_money(leg["amount"])}</td>'
-            f'<td class="inv">{_esc(leg["invoiceNo"] or "—")}</td>'
             f'<td class="why">{_esc(leg.get("unlinkedReason") or "行程信息不完整")}</td>'
             '</tr>')
     total = sum(x["amount"] for x in rows)
@@ -343,11 +340,11 @@ def _unlinked_table_html(payload):
         '<table class="dt"><thead><tr>'
         '<th>序号</th><th>日期 / 时间</th><th>车次 / 航班 / 订单号</th>'
         '<th>出发地 / 上车点</th><th>到达地 / 下车点</th>'
-        '<th>金额</th><th>发票号码</th><th>行程说明</th>'
+        '<th class="num">金额</th><th>行程说明</th>'
         '</tr></thead><tbody>'
         + "".join(body)
         + f'</tbody><tfoot><tr><td colspan="5">其他交通合计 {len(rows)} 段</td>'
-          f'<td class="num">{_fmt_money(total)}</td><td colspan="2"></td></tr></tfoot></table>')
+          f'<td class="num">{_fmt_money(total)}</td><td></td></tr></tfoot></table>')
 
 
 def _detail_note(payload):
@@ -384,17 +381,16 @@ def _stay_table_html(payload):
             + '</td>'
             f'<td>{_esc(s["buyer"] or "—")}</td>'
             f'<td class="num">{_fmt_money(s["amount"])}</td>'
-            f'<td class="inv">{_esc(s["invoiceNo"] or "—")}</td>'
             '</tr>')
     total = sum(x["amount"] for x in rows)
     return (
         '<table class="dt"><thead><tr>'
-        '<th>序号</th><th>入住日期</th><th>退房日期</th><th>晚数</th>'
-        '<th>酒店名称</th><th>购买方</th><th>金额</th><th>发票号码</th>'
+        '<th>序号</th><th>入住日期</th><th>退房日期</th><th class="num">晚数</th>'
+        '<th>酒店名称</th><th>购买方</th><th class="num">金额</th>'
         '</tr></thead><tbody>'
         + "".join(body)
         + f'</tbody><tfoot><tr><td colspan="6">住宿合计 {len(rows)} 张</td>'
-          f'<td class="num">{_fmt_money(total)}</td><td></td></tr></tfoot></table>')
+          f'<td class="num">{_fmt_money(total)}</td></tr></tfoot></table>')
 
 
 def _stay_vendor_html(payload):
@@ -464,14 +460,7 @@ def _unmatched_html(payload):
 
 _TRIP_CSS = r"""
 /* ---------- 分区标题与自适应统计卡片 ---------- */
-.split-head{display:flex;align-items:center;gap:9px;font-size:12.5px;font-weight:600;
-  letter-spacing:.4px;padding:2px 0 10px;margin:-2px 0 12px;
-  border-bottom:1px solid var(--panel-border)}
-.split-head .dot{width:7px;height:7px;border-radius:50%;flex:none}
-.split-head .cnt{margin-left:auto;font-weight:500;color:var(--text-faint);font-size:11.5px}
-.split-head.move .dot{background:var(--accent);box-shadow:0 0 9px 1px rgba(56,189,248,.65)}
-.split-head.stay .dot{background:var(--station);box-shadow:0 0 9px 1px rgba(255,194,77,.55)}
-.trip-chart-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.trip-chart-grid{margin-top:18px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
 .trip-chart-grid > .panel{min-width:0}
 .trip-chart-grid > .panel:last-child:nth-child(odd){grid-column:1/-1}
 .trip-stay-card h2::before{background:var(--station)}
@@ -483,11 +472,8 @@ _TRIP_CSS = r"""
   font-variant-numeric:tabular-nums}
 .trip-chart-grid .rank-row .ct{color:var(--text-dim)}
 .trip-journey-panel{min-width:0}
-.trip-totals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:4px 0 22px}
-.trip-totals>div{display:flex;justify-content:space-between;gap:12px;padding:12px 15px;
-  border:1px solid var(--panel-border);border-radius:11px;background:rgba(255,255,255,.025)}
-.trip-totals span{color:var(--text-dim);font-size:12px}
-.trip-totals b{font-size:13px;font-weight:650;font-variant-numeric:tabular-nums}
+.trip-journey-panel .panel-head{flex-wrap:wrap}
+.trip-journey-panel .tl{max-height:none;overflow:visible;padding:0}
 .trip-flow-row{display:grid;grid-template-columns:minmax(0,1fr);break-inside:avoid}
 .trip-flow.has-transit.has-stay .trip-flow-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
 .trip-flow.has-transit.has-stay .trip-flow-row.stay .trip-flow-slot{grid-column:2}
@@ -534,12 +520,14 @@ _TRIP_CSS = r"""
 .trip-table-view .sub-h{margin:18px 0 10px}
 .trip-table-view .sub-h:first-child{margin-top:0}
 @media (max-width:760px){
-  .trip-flow.has-transit.has-stay .trip-flow-row,.trip-totals{grid-template-columns:minmax(0,1fr)}
+  .trip-flow.has-transit.has-stay .trip-flow-row{grid-template-columns:minmax(0,1fr)}
   .trip-flow.has-transit.has-stay .trip-flow-row.stay .trip-flow-slot{grid-column:1}
   .trip-flow.has-transit.has-stay .trip-flow-row.move + .trip-flow-row.stay,
   .trip-flow.has-transit.has-stay .trip-flow-row.stay + .trip-flow-row.move{margin-top:10px}
   .trip-flow-slot .tl-route{font-size:13px}
 }
+.trip-busy :is(.stay-date-edit,[data-air-edit]){pointer-events:none}
+body:has(.trip-air-modal) #__wb_bar{visibility:hidden}
 @media print{
   #timeline{display:block!important}
   #detailTable{display:none!important}
@@ -559,12 +547,24 @@ _TRIP_CSS = r"""
 /* 住宿分区整体（只有住宿时铺满整行） */
 .col > .panel + .panel{margin-top:18px}
 
-/* 共享骨架的 KPI 栅格是按「正好 5 张卡」设计的，而本页宽屏最多 6 张、只有住宿时
-   3 张 —— 沿用 5 列会让第 6 张单独掉到第二行、右侧留一大片空。宽屏改成 3 列：
-   6 张即 3+3 两行铺满，3 张正好一行铺满，且 1181~1300px 段不会像 6 列那样把
-   「¥21,874.13」挤到折行。窄屏仍交给共享骨架自己的 3 列 / 2 列断点。 */
-@media (min-width:1181px){
-  .kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
+.hero.title-only{justify-content:center;text-align:center}
+.hero.title-only h1{letter-spacing:2px}
+#kpis.kpis{
+  grid-template-columns:minmax(100px,.88fr) minmax(170px,1.52fr) minmax(118px,1fr)
+    minmax(94px,.85fr) minmax(82px,.72fr) repeat(2,minmax(170px,1.52fr));
+  overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--panel-border) transparent
+}
+#kpis.kpis .kpi{padding:16px clamp(11px,1.1vw,18px)}
+#kpis.kpis .val{font-size:clamp(19px,1.83vw,25px);line-height:1.18}
+#kpis.kpis .sub{line-height:1.55;color:var(--text-dim);font-size:12px;text-wrap:balance}
+#kpis.kpis .sub:empty{display:none}
+#kpis.kpis .trip-money:last-child .val{color:var(--accent-soft)}
+@media print{
+  #kpis.kpis{grid-template-columns:1fr 1.6fr 1.2fr 1fr .8fr 1.6fr 1.6fr;overflow:visible;gap:2px}
+  #kpis.kpis .kpi{padding:8px 4px;min-width:0;break-inside:avoid}
+  #kpis.kpis .lab,#kpis.kpis .sub,#kpis.kpis .unit{font-size:9px;letter-spacing:0}
+  #kpis.kpis .val{font-size:13px}
+  .hero.title-only h1{font-size:23px;color:#111827;-webkit-text-fill-color:currentColor}
 }
 
 /* 共享骨架在 1280px 就把 .grid 塌成单列，而用户要求「≤1180px 才堆叠」。
@@ -620,16 +620,8 @@ def _mode_bucket(leg):
 
 
 def _body_charts(payload, include_map, include_charts):
-    """统计图表按卡片排布；交通图较多时住宿卡片不再独占一根空长列。
-
-    ECharts 只在「有可连线的交通段」时才内联：4 张图（高频线路 / 城市排行 /
-    出行时间分布 / 里程概览）的数据全部来自 `linked[]`，没有连线段时它们
-    只是 4 个空壳，却要为此多付 1003KB 的运行库。住宿侧的「酒店金额 Top」
-    与「交通构成」用共享 CSS 的 `.rank` 条形表达（`hotel_html` 的住宿页
-    本来就是零 ECharts 的 68KB 静态页，住宿侧不该因为合并而变重）。
-    """
+    """地图可独立显示；线路与城市排行使用可连线的交通记录。"""
     linked = payload["transit"]["linked"]
-    unlinked = payload["transit"]["unlinked"]
     has_move = bool(linked)
     has_stay = bool(payload.get("stay"))
     cards = []
@@ -641,13 +633,7 @@ def _body_charts(payload, include_map, include_charts):
               '<div id="chartRoute" class="chart"></div></div>',
             '<div class="panel no-print">'
               '<div class="panel-head"><h2>城市到访</h2></div>'
-              '<div id="chartCity" class="chart sm"></div></div>',
-            '<div class="panel no-print">'
-              '<div class="panel-head"><h2>出行时间分布</h2></div>'
-              '<div id="chartDist" class="chart md"></div></div>',
-            '<div class="panel no-print">'
-              '<div class="panel-head"><h2>里程概览</h2></div>'
-              '<div id="chartKm" class="chart sm"></div></div>',
+              '<div id="chartCity" class="chart"></div></div>',
             '<div class="panel">'
               '<div class="panel-head"><h2>交通费构成</h2></div>'
             + _mix_html(payload) + '</div>',
@@ -661,51 +647,19 @@ def _body_charts(payload, include_map, include_charts):
 
     out = ""
     if include_map and payload.get("includeMap"):
-        cruise = TH.w(payload.get("mode") or "train", "cruise")
-        out += (
-            '  <section class="grid solo" style="margin-top:18px">\n'
-            '    <div class="col">\n'
-            '      <div class="panel map-panel no-print">\n'
-            '        <div class="panel-head">\n'
-            '          <h2>行程流转地图</h2>\n'
-            '          <div class="tools">\n'
-            f'            <button class="btn on" id="btn-flow">{_esc(cruise)}</button>\n'
-            '            <button class="btn on" id="btn-label">站名标签</button>\n'
-            '            <button class="btn" id="btn-reset">重置视图</button>\n'
-            '          </div>\n'
-            '        </div>\n'
-            '        <div id="map"></div>\n'
-            '        <div id="cruise"></div>\n'
-            '        __MAP_INSET__\n'
-            '        __MAP_LEGEND__\n'
-            '      </div>\n'
-            '    </div>\n'
-            '  </section>\n')
+        out += TH.map_panel(payload)
     if cards:
-        count = " · ".join(part for part in (
-            f'{len(linked) + len(unlinked)} 段交通' if linked or unlinked else "",
-            f'{len(payload["stay"])} 张住宿' if has_stay else "",
-        ) if part)
-        out += ('  <section style="margin-top:18px">\n'
-                + _split_head("move", "行程统计", count)
-                + '<div class="trip-chart-grid">\n' + "\n".join(cards)
-                + '\n</div>\n  </section>\n')
+        out += '<section class="trip-chart-grid">' + "".join(cards) + '</section>'
     return out
 
 
-def _split_head(kind, title, count):
-    return (f'<div class="split-head {kind}"><span class="dot"></span>{_esc(title)}'
-            f'<span class="cnt">{_esc(count)}</span></div>')
-
-
 def _body_detail(payload):
-    """按日期交错排列交通与住宿，分别放在左右两侧。"""
+    """按日期排列交通与住宿，同时支持表格视图。"""
     linked = payload["transit"]["linked"]
     unlinked = payload["transit"]["unlinked"]
     stays = payload.get("stay") or []
     if not (linked or unlinked or stays):
         return ""
-    totals = payload["totals"]
     move_n = len(linked) + len(unlinked)
     move_table = ""
     if move_n:
@@ -717,7 +671,6 @@ def _body_detail(payload):
                   if stays else "")
     return (
         '<section class="trip-journeys" style="margin-top:24px">'
-        + _split_head("move", "按日期排列的行程", f'{move_n} 段交通 · {len(stays)} 张住宿')
         + '<div class="panel trip-journey-panel">'
           '<div class="panel-head"><h2>交通与住宿行程</h2>'
           '<div class="tools">'
@@ -725,10 +678,6 @@ def _body_detail(payload):
           '<button class="btn" id="btn-view-tb">票据明细表</button>'
           '<button class="btn" id="btn-print">打印 / 存 PDF</button>'
           '</div></div>'
-        + '<div class="trip-totals">'
-          f'<div><span>交通</span><b>{move_n} 段 · {_fmt_money(totals["transitAmount"])}</b></div>'
-          f'<div><span>住宿</span><b>{len(stays)} 张 · {_fmt_money(totals["stayAmount"])}</b></div>'
-          '</div>'
         + f'<div class="tl" id="timeline">{_timeline_html(payload)}</div>'
         + f'<div class="trip-table-view dt-wrap" id="detailTable" hidden>{move_table}{stay_table}</div>'
         + (f'<div class="det-note">{_detail_note(payload)}</div>'
@@ -739,200 +688,6 @@ def _body_detail(payload):
 def _upper_of(v):
     from . import parse as _parse
     return _parse.amount_upper(v)
-
-
-# ─────────────────────────── 地图脚本（照搬既有实测结论）───────────────────────────
-
-_MAP_JS = r"""
-const GEO = __GEOJSON__;
-echarts.registerMap('china_full', GEO);
-const mapChart = echarts.init($('#map'), null, {renderer: 'canvas'});
-const maxVisit = Math.max(1, ...P.stations.map(s => s.count));
-const routeColor = r => r > .66 ? pal.route_hi : (r > .3 ? pal.route_mid : pal.route_lo);
-
-const flowData = P.routes.map(r => ({
-  coords: r.c, value: r.count, name: r.name || (r.a + ' → ' + r.b),
-  extra: r.km + ' km',
-  lineStyle: {color: routeColor(r.ratio), width: .9 + 2.6 * Math.pow(r.ratio, .9),
-              opacity: .4 + .4 * r.ratio, curveness: .26, cap: 'round',
-              shadowColor: 'rgba(56,189,248,.35)', shadowBlur: 2.5 + 3.5 * r.ratio}
-}));
-
-/* 单车巡航：全图只留一个行进光点，逐段切换贴图（火车段车头 / 航班段飞机） */
-const journey = P.journey || [];
-const segN = journey.length;
-const totalKm = journey.reduce((s, x) => s + (x.km || 0), 0) || 1;
-const cruiseSpan = Math.min(42, Math.max(14, segN * .85));
-const cruiseSpeed = totalKm / cruiseSpan;
-const segPeriod = km => Math.min(2.8, Math.max(.45, (km || 40) / cruiseSpeed));
-const CRUISE_SERIES = ['__CRUISE_A__', '__CRUISE_B__'];
-let jIdx = 0, jTimer = null, jOn = true, jFlip = 0;
-
-function cruiseHTML(){
-  const el = $('#cruise');
-  if (!el) return;
-  if (!segN) { el.innerHTML = '<span class="c-dim">本次行程不足以生成巡航</span>'; return; }
-  const s = journey[jIdx] || {};
-  el.innerHTML =
-    '<span class="c-run"><i></i>' + (s.cruise || '__CRUISE__') + '</span>' +
-    '<b>' + (jIdx + 1) + '<span class="c-dim"> / ' + segN + '</span></b>' +
-    '<span class="c-seg">' + (s.train || '__NO_UNKNOWN__') + '　' + (s.a || '?') + ' → ' + (s.b || '?') + '</span>' +
-    '<span class="c-km">' + (s.km != null ? fmt(s.km, 0) + ' km' : '') + (s.date ? '　' + s.date : '') + '</span>';
-}
-function cruiseStop(){
-  clearTimeout(jTimer); jTimer = null;
-  const off = {data: [], effect: {show: false}};
-  mapChart.setOption({series: [{name: CRUISE_SERIES[0], ...off},
-                               {name: CRUISE_SERIES[1], ...off}]});
-  const el = $('#cruise'); if (el) el.classList.add('off');
-}
-function cruiseTo(i){
-  if (!segN || !jOn) return;
-  jIdx = ((i % segN) + segN) % segN;
-  const s = journey[jIdx], T = segPeriod(s.km);
-  jFlip ^= 1;
-  const on = CRUISE_SERIES[jFlip], off = CRUISE_SERIES[jFlip ^ 1];
-  mapChart.setOption({series: [
-    {name: off, data: [], effect: {show: false}},
-    {name: on, data: [{
-        coords: s.c, value: s.km, name: s.a + ' → ' + s.b, kind: 'journey',
-        extra: (s.train ? s.train + ' · ' : '') + (s.pax ? s.pax + ' · ' : '') +
-               (s.date || '') + ' · ' + fmt(s.km, 0) + ' km',
-        lineStyle: {color: pal.route_flow, width: 2.2, opacity: 1, curveness: .26,
-                    cap: 'round', shadowColor: 'rgba(56,189,248,.9)', shadowBlur: 12}}],
-     effect: {show: true, period: T, trailLength: .3,
-              symbol: 'image://' + ((P.markers && P.markers[s.mode]) || P.trainMarker),
-              symbolSize: 15, color: pal.route_flow}}
-  ]});
-  cruiseHTML();
-  clearTimeout(jTimer);
-  jTimer = setTimeout(() => cruiseTo(jIdx + 1), T * 1000 + 60);
-}
-
-const stationData = P.stations.map(s => ({
-  name: s.name, value: [s.lon, s.lat, s.count], city: s.city,
-  symbolSize: 3.2 + 6.6 * Math.sqrt(s.count / maxVisit)
-}));
-const labelData = P.stations.slice(0, 10).map(s => ({
-  name: s.name, value: [s.lon, s.lat, s.count], city: s.city
-}));
-
-function mapOption(){
-  return {
-    backgroundColor: 'transparent',
-    /* 入场动画保留 900ms，但「更新动画」必须归零：漫游与每秒一次的巡航 setOption
-       都会触发位置补间，线条圆点会追不上底图（实测错位 20.7% → 1.1%）。 */
-    animationDuration: 900, animationDurationUpdate: 0,
-    animationEasing: 'cubicOut', animationEasingUpdate: 'linear',
-    tooltip: {
-      trigger: 'item', confine: true,
-      backgroundColor: 'rgba(10,16,30,.94)', borderColor: pal.panel_border, borderWidth: 1,
-      padding: [10, 13], textStyle: {color: pal.text, fontSize: 12.5},
-      extraCssText: 'border-radius:12px;box-shadow:0 14px 40px rgba(0,0,0,.6);backdrop-filter:blur(8px)',
-      formatter: p => {
-        if (p.seriesType === 'effectScatter' || p.seriesType === 'scatter') {
-          const v = p.value || [];
-          return '<b style="color:' + pal.accent_soft + '">' + p.name + '</b>' +
-                 (p.data && p.data.city ? '<br><span style="color:' + pal.text_dim + '">城市：' + p.data.city + '</span>' : '') +
-                 '<br>到访 <b>' + (v[2] || 0) + '</b> 次';
-        }
-        if (p.seriesType === 'lines') {
-          if (p.data && p.data.kind === 'journey') {
-            return '<b style="color:' + pal.accent_soft + '">' + p.name + '</b>' +
-                   '<br><span style="color:' + pal.text_dim + '">正在行进 · ' + (p.data.extra || '') + '</span>';
-          }
-          return '<b style="color:' + pal.accent_soft + '">' + (p.data.name || p.name) + '</b>' +
-                 '<br><span style="color:' + pal.text_dim + '">乘坐 ' + (p.value || 0) + ' 次 · ' +
-                 (p.data.extra || '') + '</span>';
-        }
-        return p.name || '';
-      }
-    },
-    geo: {
-      map: 'china_full', roam: true, zoom: 1.0, silent: false,
-      layoutCenter: ['50%', '50%'], layoutSize: '100%',
-      scaleLimit: {min: .7, max: 12},
-      itemStyle: {areaColor: pal.map_fill, borderColor: pal.map_border, borderWidth: .75,
-                  shadowColor: 'rgba(34,211,238,.30)', shadowBlur: 14, shadowOffsetY: 2},
-      emphasis: {
-        itemStyle: {areaColor: '#1B2C4C', borderColor: '#5B8FD6', borderWidth: 1.1,
-                    shadowColor: 'rgba(34,211,238,.55)', shadowBlur: 20},
-        label: {show: true, color: pal.text, fontSize: 12, fontWeight: 600,
-                textShadowColor: '#000', textShadowBlur: 6}
-      },
-      select: {disabled: true},
-      label: {show: false},
-      regions: [{
-        name: __DASH_NAME_JSON__,
-        itemStyle: {areaColor: pal.map_dash, borderColor: pal.map_dash, borderWidth: 0, shadowBlur: 0},
-        emphasis: {itemStyle: {areaColor: '#BCD0EC', borderColor: '#BCD0EC'}, label: {show: false}}
-      }]
-    },
-    series: [
-      {name: '线路', type: 'lines', coordinateSystem: 'geo', zlevel: 2,
-       polyline: false, silent: false, data: flowData,
-       lineStyle: {curveness: .26}, progressive: 0},
-      {name: '__CRUISE_A__', type: 'lines', coordinateSystem: 'geo', zlevel: 7, silent: true,
-       polyline: false, data: [],
-       effect: {show: false, period: 1.4, trailLength: .3,
-                symbol: 'image://' + P.trainMarker, symbolSize: 15, color: pal.route_flow},
-       lineStyle: {curveness: .26}},
-      {name: '__CRUISE_B__', type: 'lines', coordinateSystem: 'geo', zlevel: 7, silent: true,
-       polyline: false, data: [],
-       effect: {show: false, period: 1.4, trailLength: .3,
-                symbol: 'image://' + P.trainMarker, symbolSize: 15, color: pal.route_flow},
-       lineStyle: {curveness: .26}},
-      {name: '车站', type: 'effectScatter', coordinateSystem: 'geo', zlevel: 3,
-       rippleEffect: {brushType: 'stroke', scale: 1.45, period: 5},
-       itemStyle: {color: pal.station, borderColor: pal.station_ring, borderWidth: 1.6,
-                   shadowColor: 'rgba(255,194,77,.8)', shadowBlur: 7},
-       labelLayout: {hideOverlap: true},
-       data: stationData},
-      {name: '站名', type: 'scatter', coordinateSystem: 'geo', zlevel: 6,
-       symbolSize: 1, silent: true,
-       /* ⚠️ 不能用 itemStyle.opacity:0 —— label 会继承它，站名一起变透明。
-          用 transparent 填充让圆点不可见、但 opacity 保持 1。 */
-       itemStyle: {color: 'transparent'},
-       label: {show: true, position: 'right', distance: 6, align: 'left', color: pal.text,
-               fontSize: 12, fontWeight: 600, textShadowColor: 'rgba(0,0,0,.95)',
-               textShadowBlur: 6, formatter: p => p.name},
-       labelLayout: {hideOverlap: true},
-       data: labelData}
-    ]
-  };
-}
-mapChart.setOption(mapOption());
-cruiseTo(0);
-
-/* 漫游性能：青色外发光是 34 个省多边形各带一遍阴影，拖拽时逐帧重算（帧率 60→31）。
-   漫游期间先摘掉，停手 260ms 再装回，肉眼几乎察觉不到。 */
-let roamIdle = null;
-mapChart.on('georoam', function(){
-  if (!roamIdle) {
-    mapChart.setOption({geo: {itemStyle: {shadowBlur: 0, shadowColor: 'rgba(0,0,0,0)'}}});
-  }
-  clearTimeout(roamIdle);
-  roamIdle = setTimeout(function(){
-    roamIdle = null;
-    mapChart.setOption({geo: {itemStyle: {shadowBlur: 14, shadowColor: 'rgba(34,211,238,.30)'}}});
-  }, 260);
-});
-
-let labelOn = true;
-$('#btn-flow').onclick = function(){
-  jOn = !jOn; this.classList.toggle('on', jOn);
-  if (jOn) cruiseTo(jIdx); else cruiseStop();
-};
-$('#btn-label').onclick = function(){
-  labelOn = !labelOn; this.classList.toggle('on', labelOn);
-  mapChart.setOption({series: [{name: '站名', label: {show: labelOn}}]});
-};
-$('#btn-reset').onclick = function(){
-  mapChart.setOption(mapOption(), true);
-  jFlip = 0;
-  if (jOn) cruiseTo(jIdx); else cruiseStop();
-};
-"""
 
 
 # ─────────────────────────── 图表脚本 ───────────────────────────
@@ -975,84 +730,75 @@ _hbar('#chartCity',
       P.cityRank.slice(0, 8).map(x => ({name: x.name, value: x.count})),
       pal.accent2, '次');
 
-(function(){
-  const el = $('#chartDist');
-  if (!el) return;
-  const d = P.dateDist || [];
-  if (!d.length) { el.innerHTML = '<div class="empty">暂无出行时间数据</div>'; return; }
-  echarts.init(el).setOption({
-    backgroundColor: 'transparent',
-    grid: {left: 6, right: 14, top: 22, bottom: 4, containLabel: true},
-    animationDuration: 900,
-    tooltip: {trigger: 'axis', __TOOLTIP__},
-    legend: {show: false},
-    xAxis: {type: 'category', data: d.map(x => x.name),
-      axisLine: {lineStyle: {color: pal.panel_border}}, axisTick: {show: false},
-      axisLabel: {color: pal.text_dim, fontSize: 11.5}},
-    yAxis: [
-      {type: 'value', axisLine: {show: false}, axisTick: {show: false},
-       splitLine: {lineStyle: {color: 'rgba(34,49,79,.55)'}},
-       axisLabel: {color: pal.text_faint, fontSize: 11}},
-      {type: 'value', axisLine: {show: false}, axisTick: {show: false},
-       splitLine: {show: false}, axisLabel: {color: pal.text_faint, fontSize: 11}}
-    ],
-    series: [
-      {name: '出行次数', type: 'bar', data: d.map(x => x.count), barMaxWidth: 22,
-       itemStyle: {borderRadius: [5, 5, 0, 0], color: pal.accent}},
-      {name: '里程', type: 'line', yAxisIndex: 1, smooth: true, symbolSize: 6,
-       data: d.map(x => Math.round(x.km || 0)),
-       lineStyle: {color: pal.accent2, width: 2}, itemStyle: {color: pal.accent2}}
-    ]
-  });
-})();
-
-(function(){
-  const el = $('#chartKm');
-  if (!el) return;
-  const k = P.kpi || {};
-  const d = [
-    {name: '总里程', value: Math.round(k.km || 0)},
-    {name: '单程最长', value: Math.round(k.max_route_km || 0)},
-    {name: '平均每段', value: Math.round(k.avg_km || 0)}
-  ];
-  if (!d[0].value && !d[2].value) { el.innerHTML = '<div class="empty">暂无里程数据</div>'; return; }
-  echarts.init(el).setOption({
-    backgroundColor: 'transparent',
-    grid: {left: 6, right: 56, top: 8, bottom: 4, containLabel: true},
-    animationDuration: 900,
-    tooltip: {trigger: 'axis', axisPointer: {type: 'shadow'}, __TOOLTIP__,
-      formatter: p => '<b>' + p[0].name + '</b><br>' + fmt(p[0].value) + ' km'},
-    xAxis: {type: 'value', show: false, max: v => v.max * 1.18},
-    yAxis: {type: 'category', data: d.map(x => x.name).reverse(),
-      axisLine: {show: false}, axisTick: {show: false},
-      axisLabel: {color: pal.text_dim, fontSize: 12}},
-    series: [{
-      type: 'bar', data: d.map(x => x.value).reverse(), barWidth: 13,
-      itemStyle: {borderRadius: [0, 7, 7, 0], color: '#8B7BF0'},
-      label: {show: true, position: 'right', color: pal.text_dim, fontSize: 11.5,
-              formatter: p => fmt(p.value) + ' km'}
-    }]
-  });
-})();
 """
 
 _DATE_EDIT_JS = r"""
-/* 在行程单中选择住宿日期即保存至本机发票库，不增加确认按钮。 */
+// 用新快照同步日期、地图、明细、统计和文件名，另存时始终取正在查看的版本。
 const stayFlow = document.querySelector('#timeline .trip-flow');
-if (stayFlow) {
-  [...stayFlow.querySelectorAll('.trip-flow-row')].forEach((row, index) => {
-    row.dataset.originalOrder = String(index);
-  });
+const liveTrip = location.pathname.startsWith('/preview/') && /^https?:$/.test(location.protocol);
+if (!liveTrip) {
+  document.querySelectorAll('[data-air-edit]').forEach(button => button.remove());
+  document.querySelectorAll('.stay-date-edit input').forEach(input => { input.disabled = true; });
+}
+const anchor = /^#trip-(\d+)$/.exec(location.hash);
+if (anchor) {
+  const target = document.querySelector('.trip-flow-row[data-vault-id="' + anchor[1] + '"]');
+  if (target) requestAnimationFrame(() => target.scrollIntoView({block:'center'}));
+}
+function notifyJourney(message) {
+  if (typeof BroadcastChannel !== 'function') return;
+  const channel = new BroadcastChannel('fapiao-journey-updates');
+  channel.postMessage(message);
+  channel.close();
+}
+async function saveTripEdit(id, updates) {
+  const bar = document.getElementById('__wb_bar');
+  document.body.classList.add('trip-busy');
+  if (bar) bar.inert = true;
+  let row;
+  try {
+    const response = await fetch('/api/vault/journey', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body:JSON.stringify({id, updates})});
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || '保存失败');
+    row = data.row;
+  } catch (error) {
+    document.body.classList.remove('trip-busy');
+    if (bar) bar.inert = false;
+    throw error;
+  }
+  try {
+    notifyJourney({row});
+    const previous = decodeURIComponent(location.pathname);
+    const response = await fetch('/api/trip/refresh', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name:previous.slice('/preview/'.length), id})});
+    const data = await response.json();
+    if (!response.ok || !data.ok || data.kind !== 'html') throw new Error(data.error || '更新预览失败');
+    notifyJourney({report:{previous, url:data.preview_url, title:data.filename}});
+    location.replace(data.preview_url + '#trip-' + id);
+  } catch (error) {
+    // 库已更新，禁止继续导出旧快照。
+    const msg = '已同步发票库，预览未更新。请返回工作台重新生成行程单。';
+    if (bar) {
+      bar.inert = false;
+      bar.textContent = msg;
+      bar.setAttribute('role', 'alert');
+      bar.title = error.message;
+    } else alert(msg);
+  }
+}
+if (liveTrip && stayFlow) {
   stayFlow.addEventListener('click', (event) => {
     const display = event.target.closest('input[data-stay-display]');
-    if (!display || display.disabled) return;
+    if (!display || display.disabled || document.body.classList.contains('trip-busy')) return;
     const picker = display.parentElement.querySelector('input[data-stay-date]');
     if (picker && picker.showPicker) picker.showPicker();
     else if (picker) picker.click();
   });
   stayFlow.addEventListener('change', async (event) => {
     const field = event.target.closest('input[data-stay-date]');
-    if (!field) return;
+    if (!field || document.body.classList.contains('trip-busy')) return;
     const row = field.closest('.trip-flow-row.stay');
     const id = Number(row && row.dataset.vaultId);
     if (!row || !Number.isInteger(id) || id <= 0) return;
@@ -1061,53 +807,13 @@ if (stayFlow) {
     const checkinDisplay = row.querySelector('input[data-stay-display="checkin"]');
     const checkoutDisplay = row.querySelector('input[data-stay-display="checkout"]');
     const state = row.querySelector('.stay-save-state');
-    const before = [checkin.dataset.saved ?? checkin.defaultValue,
-                    checkout.dataset.saved ?? checkout.defaultValue];
+    const before = [checkin.defaultValue, checkout.defaultValue];
     checkin.disabled = checkout.disabled = true;
     checkinDisplay.disabled = checkoutDisplay.disabled = true;
     state.classList.remove('error');
     state.textContent = '正在同步…';
     try {
-      const response = await fetch('/api/vault/journey', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({id, updates: {checkin: checkin.value, checkout: checkout.value}}),
-      });
-      const data = await response.json();
-      if (!response.ok || !data.ok) throw new Error(data.error || '保存失败');
-      if (typeof BroadcastChannel === 'function') {
-        const channel = new BroadcastChannel('fapiao-journey-updates');
-        channel.postMessage({row: data.row});
-        channel.close();
-      }
-      const saved = data.row.journey || {};
-      checkin.value = checkin.dataset.saved = saved.checkin || '';
-      checkout.value = checkout.dataset.saved = saved.checkout || '';
-      checkinDisplay.value = checkin.value;
-      checkoutDisplay.value = checkout.value;
-      const head = row.querySelector('.tl-head');
-      let nights = head.querySelector('.stay-nights');
-      if (saved.nights) {
-        if (!nights) {
-          nights = document.createElement('span');
-          nights.className = 'stay-nights';
-          head.appendChild(nights);
-        }
-        nights.textContent = saved.nights + ' 晚';
-      } else if (nights) nights.remove();
-      const day = saved.checkin || saved.checkout || row.dataset.invoiceDate || '日期未知';
-      row.dataset.date = day;
-      row.dataset.phase = saved.checkin ? '2' : '0';
-      row.querySelector('.trip-flow-date').textContent = day;
-      const ordered = [...stayFlow.querySelectorAll('.trip-flow-row')].sort((a, b) => {
-        const da = a.dataset.date || '日期未知';
-        const db = b.dataset.date || '日期未知';
-        if (da === '日期未知') return db === '日期未知' ? 0 : 1;
-        if (db === '日期未知') return -1;
-        return da.localeCompare(db) || Number(a.dataset.phase) - Number(b.dataset.phase)
-          || Number(a.dataset.originalOrder) - Number(b.dataset.originalOrder);
-      });
-      ordered.forEach((item) => stayFlow.appendChild(item));
-      state.textContent = '已同步发票库';
+      await saveTripEdit(id, {checkin:checkin.value, checkout:checkout.value});
     } catch (error) {
       checkin.value = before[0];
       checkout.value = before[1];
@@ -1115,7 +821,6 @@ if (stayFlow) {
       checkoutDisplay.value = before[1];
       state.classList.add('error');
       state.textContent = '保存失败：' + error.message;
-    } finally {
       checkin.disabled = checkout.disabled = false;
       checkinDisplay.disabled = checkoutDisplay.disabled = false;
     }
@@ -1129,7 +834,7 @@ const airEsc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 document.addEventListener('click', async (event) => {
   const edit = event.target.closest('[data-air-edit]');
-  if (!edit) return;
+  if (!liveTrip || !edit || document.body.classList.contains('trip-busy')) return;
   const row = edit.closest('.trip-flow-row');
   const id = Number(row?.dataset.vaultId);
   if (!id) return;
@@ -1145,7 +850,8 @@ document.addEventListener('click', async (event) => {
   </div>`;
   document.body.appendChild(modal);
   modal.addEventListener('click', (click) => {
-    if (click.target === modal || click.target.closest('[data-air-cancel]')) modal.remove();
+    if (!document.body.classList.contains('trip-busy') &&
+        (click.target === modal || click.target.closest('[data-air-cancel]'))) modal.remove();
   });
   const picker = modal.querySelector('[data-date-picker]');
   const display = modal.querySelector('[data-date-display]');
@@ -1170,7 +876,9 @@ document.addEventListener('click', async (event) => {
     const province = box.querySelector('[data-province]');
     const city = box.querySelector('[data-city]');
     const airport = box.querySelector('[data-airport]');
-    const old = edit.dataset[box.dataset.endpoint === 'from_' ? 'from' : 'to'];
+    const key = box.dataset.endpoint === 'from_' ? 'from' : 'to';
+    const old = edit.dataset[key];
+    const oldAirport = edit.dataset[key + 'Airport'];
     province.innerHTML = optionHtml(Object.keys(catalog), '选择省份');
     province.addEventListener('change', () => {
       city.innerHTML = optionHtml(Object.keys(catalog[province.value] || {}), '选择城市');
@@ -1182,7 +890,16 @@ document.addEventListener('click', async (event) => {
     const match = Object.entries(catalog).find(([, cities]) => Object.hasOwn(cities, old));
     if (match) { province.value = match[0]; province.dispatchEvent(new Event('change'));
       city.value = old; city.dispatchEvent(new Event('change')); }
-    else province.dispatchEvent(new Event('change'));
+    else {
+      province.dispatchEvent(new Event('change'));
+      if (old) city.add(new Option(old, old, true, true));
+    }
+    if (oldAirport) {
+      if (![...airport.options].some(item => item.value === oldAirport)) {
+        airport.add(new Option(oldAirport, oldAirport));
+      }
+      airport.value = oldAirport;
+    }
   }
   modal.querySelector('[data-air-save]').addEventListener('click', async (click) => {
     const button = click.currentTarget;
@@ -1198,30 +915,7 @@ document.addEventListener('click', async (event) => {
     }
     button.disabled = true;
     try {
-      const response = await fetch('/api/vault/journey', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body:JSON.stringify({id,updates})});
-      const data = await response.json();
-      if (!response.ok || !data.ok) throw new Error(data.error || '保存失败');
-      if (typeof BroadcastChannel === 'function') {
-        const channel = new BroadcastChannel('fapiao-journey-updates');
-        channel.postMessage({row:data.row}); channel.close();
-      }
-      const route = row.querySelector('.tl-route');
-      if (route) {
-        route.children[0].textContent = updates.from_;
-        route.children[2].textContent = updates.to_;
-      }
-      const oldWarn = [...row.querySelectorAll('.tag-warn')].find((tag) => tag.textContent === '地点待补充');
-      if (oldWarn) oldWarn.remove();
-      edit.dataset.from = updates.from_; edit.dataset.to = updates.to_;
-      edit.dataset.passenger = updates.passenger; edit.dataset.travelDate = updates.travel_date;
-      const meta = row.querySelector('.tl-meta span:first-child');
-      if (meta) meta.textContent = updates.passenger || meta.title || '票价';
-      if (updates.travel_date) {
-        row.dataset.date = updates.travel_date;
-        row.querySelector('.trip-flow-date').textContent = updates.travel_date;
-      }
-      edit.textContent = data.row.completeness === 'complete' ? '修改行程信息' : '继续补充信息';
+      await saveTripEdit(id, updates);
       modal.remove();
     } catch (error) {
       modal.querySelector('.air-error').textContent = '保存失败：' + error.message;
@@ -1243,14 +937,14 @@ _STAY_JS = r"""
 def _js_json(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
 
-#: 内联进页面的 `P` **只保留 JS 真正读到的键**（`_MAP_JS` / `_CHART_JS` /
+#: 内联进页面的 `P` **只保留 JS 真正读到的键**（`route_map.JS` / `_CHART_JS` /
 #: `report_html.BASE_APP_JS`）。明细表与时间轴都是 Python 侧渲染好的静态 HTML，
 #: `bindDetailView()` 只切 `hidden`，**不会**重新渲染；`transit.linked` 之类的
 #: 判定也全在服务端做完。全量 payload 有 180 条腿的原始数据，实测多出约 500KB
 #: 纯为死重（`include_map=False` 的轻量版也只有它撑着，630KB → 100KB 出头）。
-_P_KEYS = ("palette", "mode", "markers", "trainMarker", "chips", "kpiCards", "kpi",
+_P_KEYS = ("palette", "mode", "markers", "trainMarker", "kpiCards", "kpi",
            "stations", "routes", "journey", "topRoutes", "cityRank",
-           "dateDist", "dateDistKind")
+           )
 
 
 def _slim_payload(payload):
@@ -1265,47 +959,31 @@ def render_trip_html(payload, geojson, echarts_js, *,
     pal = payload["palette"]
     mode = payload.get("mode") or "train"
     draw_map = bool(include_map and payload.get("includeMap"))
-    # ECharts 只为「交通统计 4 图」而载入：没有可连线段时那 4 个容器根本
+    # 没有可连线段时，线路与城市排行的容器
     # 不存在（见 `_body_charts`），住宿侧图表全是 CSS 条形 ⇒ 不必载入运行库。
     draw_charts = bool(include_charts and payload["transit"]["linked"])
 
     body = _body_charts(payload, draw_map, draw_charts)
-    if draw_map:
-        body = (body
-                .replace("__MAP_INSET__", "")
-                .replace("__MAP_LEGEND__", ""))
     body += _body_detail(payload)
     body += _unmatched_html(payload)
 
-    base_js = ("renderChips(P.chips);\n"
-               "renderKpis(P.kpiCards);\n"
+    base_js = ("renderKpis(P.kpiCards);\n"
                "initReveal();\n"
                "bindDetailView();\n")
     app_js = base_js + _DATE_EDIT_JS + _AIR_EDIT_JS
     if draw_map:
-        app_js += (_MAP_JS
-                   .replace("__DASH_NAME_JSON__", _js_json(TH.HTML_DASH_NAME))
-                   .replace("__GEOJSON__", _js_json(geojson))
-                   .replace("__CRUISE__", TH.w(mode, "cruise"))
-                   .replace("__CRUISE_A__", TH.w(mode, "cruise") + "A")
-                   .replace("__CRUISE_B__", TH.w(mode, "cruise") + "B")
-                   .replace("__NO_UNKNOWN__", TH.w(mode, "no_unknown")))
+        app_js += TH.map_script(geojson, mode)
     if draw_charts:
         app_js += _CHART_JS.replace("__TOOLTIP__", _TOOLTIP)
-
-    hero_icon = TH.vehicle_icon_svg(mode if mode in T.TRAIN_MODES else "train", 30, pal)
-    if mode == "mixed":
-        hero_icon = (TH.vehicle_icon_svg("train", 30, pal)
-                     + '<span style="width:8px;display:inline-block"></span>'
-                     + TH.vehicle_icon_svg("air", 30, pal))
 
     doc = R.render_page(
         head_title=payload.get("title") or "行程汇总单",
         palette=pal,
-        module_css=TH._MODULE_CSS + _TRIP_CSS,
-        hero_icon=hero_icon,
+        module_css=TH._MODULE_CSS + _TRIP_CSS + (route_map.CSS if draw_map else ""),
+        hero_icon=None,
         title=payload.get("title") or "行程汇总单",
-        subtitle=payload.get("subtitle") or "",
+        subtitle="",
+        map_credit=TH._COMPLIANCE if draw_map else "",
         body=body,
         footer_left=footer_left,
         footer_right=footer_right,
@@ -1327,27 +1005,14 @@ def build_trip_payload_html(payload, output_folder, *,
 
     doc = render_trip_html(        payload, geojson, echarts_js,
         include_map=draw_map, include_charts=draw_charts,
-        footer_left=footer_left or _footer_left(payload),
-        footer_right=footer_right or _footer_right(payload),
+        footer_left=footer_left,
+        footer_right=footer_right,
     )
     os.makedirs(output_folder, exist_ok=True)
     path = os.path.join(output_folder, filename or TRIP_FILENAME)
     with open(path, "w", encoding="utf-8") as f:
         f.write(doc)
     return path
-
-
-def _footer_left(payload):
-    return (f'生成时间：{time.strftime("%Y-%m-%d %H:%M")}　·　'
-            '报销助手　·　'
-            + TH._COMPLIANCE)
-
-
-def _footer_right(payload):
-    t = payload["totals"]
-    return (f'本次汇总 交通 {t["linkedCount"] + t["unlinkedCount"]} 张'
-            f' · 住宿 {t["stayCount"]} 张　|　'
-            f'票面合计 ￥{t["grandAmount"]:,.2f}　·　' + TH._PRIVACY)
 
 
 def build_trip_html(invoices, output_folder, *, include_map=True, include_charts=True,
