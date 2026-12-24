@@ -1,9 +1,8 @@
-name: Windows standalone release
+name: Publish verified v0.5.2
 on:
   push:
-    tags:
-      - "v*.*.*"
-  workflow_dispatch:
+    branches:
+      - codex/publish-v0.5.2
 
 permissions:
   contents: read
@@ -17,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ddc313dc84c63a287cf7d8c1b655fbe846a03bf8
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -41,11 +41,9 @@ jobs:
         timeout-minutes: 5
         run: |
           $files = Get-ChildItem dist/*.exe
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            foreach ($platform in 'Win10','Win11') {
-              if ($files.Name -notcontains "BaoXiaoAssistant-$env:GITHUB_REF_NAME-$platform-x64.exe") {
-                throw "Version mismatch for $platform"
-              }
+          foreach ($platform in 'Win10','Win11') {
+            if ($files.Name -notcontains "BaoXiaoAssistant-v0.5.2-$platform-x64.exe") {
+              throw "Version mismatch for $platform"
             }
           }
           if ($files.Count -ne 2) { throw 'Expected both applications' }
@@ -61,7 +59,6 @@ jobs:
           retention-days: 1
           compression-level: 0
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: windows
     runs-on: ubuntu-latest
     permissions:
@@ -76,8 +73,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sha256sum --check SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --verify-tag \
-            --title "报销助手 $GITHUB_REF_NAME · Windows 独立版" \
+          if gh release view v0.5.2 >/dev/null 2>&1; then exit 0; fi
+          gh release create "v0.5.2" --verify-tag \
+            --title "报销助手 v0.5.2 · Windows 独立版" \
             --notes "修复原地重命名后工作台、发票库仍显示旧名的问题，重新查重和导入也会保留新名。同步改进分类筛选、行程状态和原件确认。下载对应的一个 EXE 即可。Win10 x64 离线版自带界面引擎，Win11 x64 轻量版使用系统 WebView2，支持多标签预览。精简系统缺少 WebView2 时请选择 Win10 版。关闭主窗口后程序退出。两个版本共用本机发票库，旧浏览器中的抬头和输出设置需重新填写。应用未签名，可核对 SHA256SUMS.txt。" \
-            "BaoXiaoAssistant-$GITHUB_REF_NAME-Win10-x64.exe" \
-            "BaoXiaoAssistant-$GITHUB_REF_NAME-Win11-x64.exe" SHA256SUMS.txt
+            "BaoXiaoAssistant-v0.5.2-Win10-x64.exe" \
+            "BaoXiaoAssistant-v0.5.2-Win11-x64.exe" SHA256SUMS.txt
