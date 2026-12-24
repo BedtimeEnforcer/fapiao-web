@@ -15,12 +15,19 @@ const VAULT_LIMIT = 200;
 const VAULT_KIND_NAME = {
   train: '火车票', air: '机票', taxi: '打车票', bus: '客车票',
   hotel: '住宿票', food: '餐饮票', other: '其他', noninvoice: '非发票',
-  vat: '增值税发票', unknown: '待判定',
+  vat: '其他发票', unknown: '待判定',
 };
 const VAULT_KIND_ORDER = ['train', 'air', 'taxi', 'bus', 'hotel', 'food', 'other', 'noninvoice'];
 /* 只有这些 kind 才拼 `var(--k-xxx)` —— 令牌清单是固定的，拼一个不存在的令牌
    会得到一个空 background（色点直接消失），不如显式退回 --k-other。 */
 const VAULT_KIND_TOKEN = new Set(VAULT_KIND_ORDER);
+
+function vaultKindKeys(counts, selected = new Set()) {
+  const order = [...VAULT_KIND_ORDER, 'vat', 'unknown', ...Object.keys(counts), ...selected];
+  const keys = new Set(order.filter(k => k !== 'noninvoice' && (Number(counts[k]) > 0 || selected.has(k))));
+  if (Number(counts.noninvoice) > 0 || selected.has('noninvoice')) keys.add('noninvoice');
+  return [...keys];
+}
 
 const vault = {
   rows: [],          // 当前页行（最多 VAULT_LIMIT 条）
@@ -191,8 +198,7 @@ function vaultRefilter() {
 function vaultRenderKpis() {
   if (!el.vaultKpis) return;
   const bk = vault.byKind || {};
-  const keys = VAULT_KIND_ORDER.filter((k) => Number(bk[k]) > 0);
-  Object.keys(bk).forEach((k) => { if (Number(bk[k]) > 0 && !VAULT_KIND_ORDER.includes(k)) keys.push(k); });
+  const keys = vaultKindKeys(bk);
   const dist = keys.map((k) => `<span class="vk">`
     + `<span class="kdot" data-cat="${esc(k)}" style="background:${vaultKindToken(k)}"></span>`
     + `${esc(vaultKindName(k))} <b>${Number(bk[k]) || 0}</b></span>`).join('');
@@ -212,11 +218,7 @@ function vaultRenderKpis() {
 function vaultRenderChips() {
   if (!el.vaultChips) return;
   const bk = vault.facetByKind || {};
-  const present = (k) => Number(bk[k]) > 0 || vault.kinds.has(k);
-  const keys = VAULT_KIND_ORDER.filter(present);
-  [...Object.keys(bk), ...vault.kinds].forEach((k) => {
-    if (present(k) && !keys.includes(k)) keys.push(k);
-  });
+  const keys = vaultKindKeys(bk, vault.kinds);
   const chip = (k, label, n) => `<button class="chip${(k === 'all' ? !vault.kinds.size : vault.kinds.has(k)) ? ' on' : ''}" data-vkind="${esc(k)}" aria-pressed="${k === 'all' ? !vault.kinds.size : vault.kinds.has(k)}">`
     + `<span class="cdot" style="background:${vaultKindToken(k)}"></span>${esc(label)}`
     + `<span class="cn">${n === null ? '—' : n}</span></button>`;

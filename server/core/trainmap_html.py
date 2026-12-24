@@ -221,21 +221,19 @@ def vehicle_icon_svg(mode, size=30, palette=None, *, front=False):
 def vehicle_marker_datauri(mode, palette=None):
     """巡航贴图朝上绘制，由 ECharts 沿弧线切线旋转。"""
     if mode == "air":
-        width = 76
+        width = 82
         shape = (
-            '<path fill="#f8fbff" stroke="#745034" stroke-width="1.8" stroke-linejoin="round" '
-            'd="M38 2Q44 6 44 24L44 37 74 62V69L44 56 42 85 54 95V99L38 95 '
-            '22 99V95L34 85 32 56 2 69V62L32 37 32 24Q32 6 38 2Z"/>'
-            '<path fill="#ffb454" d="M36 57h4v35l-2 5-2-5zM3 63l9-7-5 10-4 2zM73 63l-9-7 5 10 4 2z"/>'
-            '<path stroke="#244159" stroke-width="3" d="M34 19q4-4 8 0"/>')
+            '<path fill="#fff9ea" stroke="#584633" stroke-width="2.6" stroke-linejoin="round" '
+            'd="M41 2Q47 6 47 22V35L80 59V66L47 54L45 81L57 92V97L41 92L25 97V92L37 81L35 54L2 66V59L35 35V22Q35 6 41 2Z"/>'
+            '<path fill="#e69b37" d="M39 60h4v32h-4zM3 59l8-6-3 9-5 2zM79 59l-8-6 3 9 5 2z"/>')
     else:
         width = 34
         shape = (
-            '<path fill="#eef8ff" stroke="#123755" stroke-width="2" '
-            'd="M17 2C9 5 3 23 3 41V94Q3 98 8 98H26Q31 98 31 94V41C31 23 25 5 17 2Z"/>'
-            '<path fill="#163552" d="M8 37Q17 25 26 37L24 51H10Z"/>'
-            '<path stroke="#e7ac42" stroke-width="3" d="M7 47V96M27 47V96"/>'
-            '<path fill="#8aacbf" d="M11 59h12v20H11zM11 85h12v3H11z"/>')
+            '<path fill="#f2fbff" stroke="#113550" stroke-width="2.8" '
+            'd="M17 2Q3 14 3 48V95Q17 99 31 95V48Q31 14 17 2Z"/>'
+            '<path fill="#173856" d="M7 36Q17 16 27 36L25 45Q17 40 9 45Z"/>'
+            '<path fill="#29bad2" d="M5 45L10 53V94H5ZM29 45L24 53V94H29Z"/>'
+            '<path stroke="#6189a7" stroke-width="3" d="M13 57h8M13 67h8M13 77h8"/>')
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="100" '
            f'viewBox="0 0 {width} 100">{shape}</svg>')
     return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")

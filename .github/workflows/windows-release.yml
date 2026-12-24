@@ -10,27 +10,44 @@ permissions:
 
 jobs:
   windows:
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.14'
+          python-version: '3.14.0'
           architecture: x64
       - name: Install build requirements
-        run: python -m pip install -r requirements-build.txt
+        run: >-
+          python -m pip install -r requirements-build.txt
+          uvicorn==0.48.0 fastapi==0.143.0 pypdf==6.10.2 pdfplumber==0.11.9
+          reportlab==4.5.0 Pillow==11.3.0 openpyxl==3.1.5 pypdfium2==5.8.0
+          python-multipart==0.0.29 tzdata certifi cryptography setuptools httpx
       - name: Check startup and initial settings
         shell: cmd
         run: python tests/test_desktop_startup.py && node tests/test_settings_privacy.mjs
+      - name: Check original file names and workbench filters with synthetic data
+        shell: cmd
+        run: python tests/test_originals.py && node tests/test_workbench_counts.mjs
       - name: Build offline applications
         run: ./packaging/build_windows.ps1 -Python python
       - name: Check archive contents, PE metadata and isolated service
         shell: pwsh
+        timeout-minutes: 5
         run: |
           $files = Get-ChildItem dist/*.exe
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            foreach ($platform in 'Win10','Win11') {
+              if ($files.Name -notcontains "BaoXiaoAssistant-$env:GITHUB_REF_NAME-$platform-x64.exe") {
+                throw "Version mismatch for $platform"
+              }
+            }
+          }
           if ($files.Count -ne 2) { throw 'Expected both applications' }
           python tests/verify_windows_release.py $files.FullName
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -61,6 +78,6 @@ jobs:
           sha256sum --check SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "报销助手 $GITHUB_REF_NAME · Windows 独立版" \
-            --notes "下载对应的一个 EXE 即可。Win10 x64 离线版自带界面引擎，Win11 x64 轻量版使用系统 WebView2。精简系统缺少 WebView2 时请选择 Win10 版。关闭主窗口后程序退出。两个版本共用本机发票库，旧浏览器中的抬头和输出设置需重新填写。应用未签名，可核对 SHA256SUMS.txt。" \
+            --notes "修复原地重命名后工作台、发票库仍显示旧名的问题，重新查重和导入也会保留新名。同步改进分类筛选、行程状态和原件确认。下载对应的一个 EXE 即可。Win10 x64 离线版自带界面引擎，Win11 x64 轻量版使用系统 WebView2，支持多标签预览。精简系统缺少 WebView2 时请选择 Win10 版。关闭主窗口后程序退出。两个版本共用本机发票库，旧浏览器中的抬头和输出设置需重新填写。应用未签名，可核对 SHA256SUMS.txt。" \
             "BaoXiaoAssistant-$GITHUB_REF_NAME-Win10-x64.exe" \
             "BaoXiaoAssistant-$GITHUB_REF_NAME-Win11-x64.exe" SHA256SUMS.txt

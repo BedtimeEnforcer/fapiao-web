@@ -54,9 +54,9 @@ function openOriginals(payload, proceed, copyInstead) {
     rows = data.rows.sort((a, b) => Number(ready(a)) - Number(ready(b)));
     const count = rows.filter(ready).length;
     const skipped = rows.length - count;
-    dialog.querySelector('p').textContent = proceed
-      ? `可改名 ${count} 张 · 需处理 ${skipped} 张。仅更改下方原件的文件名，保留库内备份。`
-        + (skipped ? '继续时，未解决的发票将跳过本次所有操作，包括合并。' : '')
+    dialog.querySelector('p').innerHTML = proceed
+      ? `<strong>可改名 ${count} 张</strong>　<span class="orig-count">需处理 ${skipped} 张</span><br>只更改原件文件名，保留库内备份。`
+        + (skipped ? '未解决的发票将跳过本次所有操作，包括合并。' : '')
       : '重新关联只更新原件位置，库内备份保持不变。';
     list.innerHTML = rows.map((r, i) => {
       const usable = !['untracked', 'backup', 'lost', 'unavailable'].includes(r.state);
@@ -69,9 +69,12 @@ function openOriginals(payload, proceed, copyInstead) {
         choose: '请确认要使用的原件。',
         missing: '可能已移动或删除。查找仅检查所选文件夹这一层。',
       }[r.state];
-      return `<article data-row="${i}"><header><b>${esc(r.filename || r.name || '发票')}</b>
+      const group = !proceed ? '' : i === 0 && skipped ? `<h4>需处理 · ${skipped}</h4>`
+        : i === skipped ? `<h4>可改名 · ${count}</h4>` : '';
+      return `${group}<article data-row="${i}" data-state="${esc(r.state)}"><header><b>${esc(r.filename || r.name || '发票')}</b>
         <span class="orig-tag" data-state="${r.state}">${originalLabels[r.state]}</span></header>
-        ${r.path ? `<div>${esc(r.path)}</div>` : ''}${info ? `<div>${info}</div>` : ''}
+        ${r.path ? `<div class="orig-path" title="${esc(r.path)}">${esc(r.path)}</div>` : ''}
+        ${info ? `<div class="orig-reason">${info}</div>` : ''}
         <aside>${options(r.candidates || [])}</aside>
         ${r.state === 'found' ? button('accept', '记住新位置') : ''}
         ${usable && (!proceed || !ready(r)) ? button('search', '在文件夹中查找') : ''}
@@ -123,7 +126,10 @@ function openOriginals(payload, proceed, copyInstead) {
         id: r.id, action: bind ? 'bind' : 'restore', path, folder,
       });
       note.textContent = (bind ? '已关联 ' : '已恢复 ') + result.path;
-      if (!proceed) refreshOriginalTags();
+      if (!proceed) {
+        vault.workbenchDirty = wb.sourcePaths.size > 0;
+        await vaultFetchList();
+      }
       await refresh();
     } catch (err) {
       note.textContent = err.message;

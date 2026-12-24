@@ -21,8 +21,8 @@ def lookup(*, item_id=None, digest=None):
 def _save(record, path: Path) -> None:
     with vault._LOCK, closing(vault._connect()) as db:
         updated = db.execute(
-            "UPDATE invoices SET orig_path=? WHERE id=? AND md5=? AND orig_path=?",
-            (str(path), record["id"], record["md5"], record["orig_path"]))
+            "UPDATE invoices SET orig_path=?, file_name=? WHERE id=? AND md5=? AND orig_path=?",
+            (str(path), path.name, record["id"], record["md5"], record["orig_path"]))
         if not updated.rowcount:
             raise ValueError("原件记录已变动，请刷新后重试")
         db.commit()

@@ -10,7 +10,7 @@ if (journeyChannel) journeyChannel.onmessage = (event) => {
     if (record) Object.assign(record, {url:report.url, title:report.title});
   }
   const saved = event.data?.row;
-  if (!saved || !Number.isInteger(Number(saved.id))) return;
+  if (!saved || !Number.isInteger(Number(saved.id)) || Number(saved.id) <= 0) return;
   if (typeof vault !== 'undefined') {
     const row = vault.rows.find((item) => Number(item.id) === Number(saved.id));
     if (row) {
@@ -21,8 +21,9 @@ if (journeyChannel) journeyChannel.onmessage = (event) => {
     }
   }
   if (typeof wb !== 'undefined') {
-    const row = wb.rows.find((item) => Number(item.vault_id) === Number(saved.id));
-    if (row) wbApplySavedJourney(row, saved);
+    for (const row of wb.rows) {
+      if (Number(row.vault_id) === Number(saved.id)) wbApplySavedJourney(row, saved);
+    }
   }
 };
 

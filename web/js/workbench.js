@@ -209,14 +209,20 @@ function wbRideDate(row) {
   return time ? `${date} ${time}` : date;
 }
 
-/** 当前筛选 + 排序后的行。KPI 与表格都基于它，保证数字永远对得上。 */
+// 二级标签和筛选共用同一类名。无中类的票优先使用表格已有的类型。
+function wbOtherGroup(r) {
+  const name = wbTypeLabel(r);
+  return ['其他', '发票', '增值税发票', '未知', '电子发票', 'all'].includes(name) ? '未分类' : name;
+}
+
+function wbMatchesKind(r) {
+  const cat = wbCat(r);
+  return (!wb.cats.size || wb.cats.has(cat))
+    && (!wbHasOther() || cat !== 'other' || wb.mid === 'all' || wbOtherGroup(r) === wb.mid);
+}
+
 function wbVisible() {
-  const rows = wb.rows.filter((r) => {
-    if (wb.cats.size && !wb.cats.has(wbCat(r))) return false;
-    if (wbHasOther() && wbCat(r) === 'other' && wb.mid !== 'all'
-        && (r.mid || '') !== wb.mid) return false;
-    return wbFacetBase(r);
-  });
+  const rows = wb.rows.filter(r => wbMatchesKind(r) && wbFacetBase(r));
   const k = wb.sortKey, dir = wb.sortDir;
   return rows.sort((a, b) => {
     if (k === 'amount') return ((Number(a.amount) || 0) - (Number(b.amount) || 0)) * dir;
@@ -245,11 +251,13 @@ function wbVisible() {
     于是同屏两套口径打架。facet 的标准做法：算某一维的计数时把它自己那一维放开
     —— 票种维放开票种、品名中类维放开中类，其余条件照收。 */
 function wbFacetBase(r) {
-  if (wb.status === 'issues') {
-    if (!wbCheckIssue(r)) return false;
-  } else if (wb.status === 'copies') {
-    if (!r.dup_paths?.length) return false;
-  } else if (wb.status !== 'all' && r.completeness !== wb.status) return false;
+  if (!wbMatchesSearchDate(r)) return false;
+  if (wb.status === 'issues') return !isDiscarded(r) && wbCheckIssue(r);
+  if (wb.status === 'copies') return !!r.dup_paths?.length;
+  return wb.status === 'all' || (!isDiscarded(r) && r.completeness === wb.status);
+}
+
+function wbMatchesSearchDate(r) {
   if (wb.dateMode === 'journey') {
     if (!JOURNEY_KINDS.has(r.kind) || isDiscarded(r) || !wbInRange(wbRideDate(r))) return false;
   } else if (!wbInRange(r.date)) return false;
@@ -292,16 +300,15 @@ function wbRenderChips() {
      计数同样走 facet 口径：在 `base` 之上再放开「品名中类」这一维。 */
   let midRow = '';
   if (wbHasOther()) {
-    const midCount = {};
-    let midTotal = 0;
-    base.forEach((r) => {
-      if (wbCat(r) !== 'other') return;
-      const m = r.mid || '';
-      if (!m) return;
-      midCount[m] = (midCount[m] || 0) + 1;
-      midTotal += 1;
-    });
-    const mids = MID_ORDER.filter((m) => midCount[m] || wb.mid === m);
+    const midCount = Object.create(null);
+    for (const row of base) {
+      if (wbCat(row) !== 'other') continue;
+      const group = wbOtherGroup(row);
+      midCount[group] = (midCount[group] || 0) + 1;
+    }
+    const midTotal = count.other || 0;
+    const mids = [...new Set([...MID_ORDER, ...Object.keys(midCount), wb.mid])]
+      .filter(m => m !== 'all' && (midCount[m] || wb.mid === m));
     if (mids.length) {
       midRow = `<div class="chips-mid">`
         + `<span class="cg-label">品名中类</span>`
@@ -323,13 +330,15 @@ function wbCheckIssue(row) {
   return ['fail', 'review'].includes(row.check?.status);
 }
 
-/** KPI 条与信息完整度列共用后端完整度结果，按当前筛选结果重算。 */
+/** 数量和金额对应列表。各状态按钮显示切换到该状态后能看到的数量。 */
 function wbRenderKpis(rows) {
   const invoices = wbInvoices(rows);
   const total = invoices
     .reduce((s, r) => s + (Number(r.amount) || 0), 0);
-  const n = (st) => rows.filter((r) => r.completeness === st).length;
-  if (rows.length && !invoices.length) {
+  const scope = wb.status === 'all' ? invoices
+    : wbInvoices(wb.rows.filter(r => wbMatchesKind(r) && wbMatchesSearchDate(r)));
+  const n = st => scope.filter(r => r.completeness === st).length;
+  if (wb.status === 'all' && rows.length && !invoices.length) {
     el.wbKpis.innerHTML = `<span class="material-note">当前 ${rows.length} 份文件仅供核对，不计入发票金额和张数，不参与合并</span>`;
     return;
   }
@@ -337,21 +346,22 @@ function wbRenderKpis(rows) {
     { label: '当前发票', value: invoices.length },
     { label: '列表合计', value: fmtMoney(total), cls: 'accent' },
   ];
-  const issues = invoices.filter(wbCheckIssue).length;
+  const issues = scope.filter(wbCheckIssue).length;
   if (issues || wb.status === 'issues') {
     items.push({ label: '核对异常', value: issues, cls: 'warn', filter: 'issues' });
   }
-  if (['complete', 'missing'].includes(wb.status) || invoices.some(r => JOURNEY_KINDS.has(r.kind))) {
+  if (['complete', 'missing'].includes(wb.status) || scope.some(r => JOURNEY_KINDS.has(r.kind))) {
     items.push({ label: '行程完整', value: n('complete'), cls: 'ok', filter: 'complete' },
                { label: '行程待补', value: n('missing'), cls: 'warn', filter: 'missing' });
   }
   el.wbKpis.innerHTML = items.map((it) => {
     const tag = it.filter ? 'button' : 'div';
     const attrs = it.filter ? ` data-status="${it.filter}" aria-pressed="${wb.status === it.filter}"
-      title="点击筛选，再次点击取消"` : '';
+      title="${wb.status === it.filter ? '取消筛选' : '筛选' + it.label}"${!it.value && wb.status !== it.filter ? ' disabled' : ''}` : '';
     return `<${tag} class="kpi ${it.cls || ''}"${attrs}><span class="kpi-label">${it.label}</span>`
       + `<span class="kpi-value">${esc(String(it.value))}</span></${tag}>`;
-  }).join('');
+  }).join('') + (wb.status === 'all' ? '' :
+    '<button type="button" class="wb-status-back" data-status="all" title="清除状态筛选，保留票种、日期与搜索条件">← 返回全部</button>');
 }
 
 /* 解析状态
@@ -921,6 +931,7 @@ async function wbRunPipeline(actions, mode = sePrefs.renameMode, options = {}) {
     rows.forEach((r) => { byPath.set(r.path, r); wb.proc.set(r.path, 'fail'); });
 
     let hit = 0;
+    let namesChanged = false;
     for (const rr of (data.rows || [])) {
       /* ★ 第 ⑥ 条修正（「点票面预览提示文件不可用」的根因就在这三行）：
          `rename.mode='inplace'`（修改原件）时后端 `os.rename` 挪了文件，
@@ -936,6 +947,7 @@ async function wbRunPipeline(actions, mode = sePrefs.renameMode, options = {}) {
       const orig = key ? byPath.get(key) : null;
       if (!orig) continue;
       const oldPath = orig.path;
+      if (rr.filename && rr.filename !== orig.filename) namesChanged = true;
       Object.assign(orig, rr, {id: orig.id, path: rr.path || orig.path,
         check: actions.check ? rr.check : orig.check});
       if (orig.path !== oldPath) {
@@ -957,8 +969,8 @@ async function wbRunPipeline(actions, mode = sePrefs.renameMode, options = {}) {
          退化成「跑完了」而不是逐行编状态。 */
       wbSetProc(paths, 'done');
     }
-    // 原地改名后复选框的 data-pick 和文件名单元格也必须同步。
-    if (actions.check || data.rows?.some((row) => row.original_path && row.original_path !== row.path)) wbRender();
+    // 库内或上传副本的预览路径不变，原件改名后仍须刷新表格和搜索结果。
+    if (actions.check || namesChanged || data.rows?.some((row) => row.original_path && row.original_path !== row.path)) wbRender();
     else wbRefreshProc();
 
     // 逐行状态变了，顺手把详情侧栏刷一遍（引用的是同一个行对象）
@@ -1703,7 +1715,7 @@ function renderDetail(r) {
     return;
   }
   el.detailTitle.textContent = r.filename;
-  el.detailTitle.title = r.path;
+  el.detailTitle.title = r.source_kind === 'file' ? r.path : r.filename;
   const source = { vault: '发票库副本', upload: '上传副本', file: '原始文件' }[r.source_kind] || '文件';
 
   /* 票面预览（用户第 ⑥ 条）
@@ -2144,7 +2156,7 @@ function bindWorkbench() {
   });
   el.wbKpis.addEventListener('click', (event) => {
     const filter = event.target.closest('[data-status]')?.dataset.status;
-    if (!filter) return;
+    if (!filter || event.target.closest('button:disabled')) return;
     wb.status = el.wbStatus.value = wb.status === filter ? 'all' : filter;
     wbRender();
     el.wbKpis.querySelector(`[data-status="${filter}"]`)?.focus();

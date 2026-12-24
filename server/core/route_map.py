@@ -213,8 +213,8 @@ const mapChart = echarts.init($('#map'), null, {renderer:'canvas'});
   }
   const lines = [...routes.values()].map(s=>({
     coords:s.c,name:s.a+' ↔ '+s.b,value:s.count,
-    lineStyle:{curveness:bend(s),color:tone(s),shadowColor:tone(s),shadowBlur:5,
-      opacity:.9,width:1.65+Math.min(1.2,Math.log2(s.count)*.45),cap:'round'}
+    lineStyle:{curveness:bend(s),color:tone(s),shadowColor:tone(s),shadowBlur:2,
+      opacity:.82,width:(air(s) ? .85 :1.05)+Math.min(.55,Math.log2(s.count)*.2),cap:'round'}
   }));
   const lights=__LIGHTS__;
   const points = P.stations.map(s=>({
@@ -307,8 +307,8 @@ const mapChart = echarts.init($('#map'), null, {renderer:'canvas'});
     play.title=playing?'暂停巡航':'播放巡航';
     play.setAttribute('aria-label',play.title);
     const period=Math.min(5,3+s.km/1000), color=tone(s);
-    const line={coords:s.c,lineStyle:{color:air(s)?'#ffe1a6':'#bbfcff',curveness:bend(s),width:2.2,opacity:1,
-      shadowBlur:8,shadowColor:color,cap:'round'}};
+    const line={coords:s.c,lineStyle:{color:air(s)?'#ffe1a6':'#bbfcff',curveness:bend(s),width:air(s)?1.35:1.55,opacity:1,
+      shadowBlur:4,shadowColor:color,cap:'round'}};
     flip^=1;
     const moving=playing && !document.hidden;
     mapChart.setOption({series:[
@@ -316,7 +316,7 @@ const mapChart = echarts.init($('#map'), null, {renderer:'canvas'});
       {name:'起终点',data:s.c,itemStyle:{color:'#fff',borderColor:color,borderWidth:1.5,shadowBlur:7,shadowColor:color,opacity:1}},
       {name:tracks[flip^1],data:[],effect:{show:false}},
       {name:tracks[flip],data:moving?[{coords:s.c}]:[],lineStyle:{curveness:bend(s)},
-       effect:{show:moving,period,symbol:'image://'+((P.markers && P.markers[s.mode])||P.trainMarker),symbolSize:air(s)?[23,30]:[10,30]}}
+       effect:{show:moving,period,symbol:'image://'+((P.markers && P.markers[s.mode])||P.trainMarker),symbolSize:air(s)?[17,21]:[7,21]}}
     ]});
     placeNames();
     if(moving) timer=setTimeout(()=>select(current+1),period*1000+320);

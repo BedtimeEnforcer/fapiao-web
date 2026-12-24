@@ -401,6 +401,11 @@ def _cached_or_cols(r: sqlite3.Row) -> dict:
 # ─────────────────────────── 行 → dict ───────────────────────────
 
 
+def _display_name(record: sqlite3.Row) -> str:
+    """旧版原地改名只更新 orig_path。展示以登记的原件为准，备份路径保持不变。"""
+    return upload_names.display_name(record["orig_path"]) or record["file_name"]
+
+
 def _row_dict(r: sqlite3.Row) -> dict:
     """接口用的行对象，键名**冻死**（前端已按此实现）。"""
     meta = _cached_or_cols(r)
@@ -410,7 +415,7 @@ def _row_dict(r: sqlite3.Row) -> dict:
         meta = dict(meta, **ofd)
     return {
         "id": r["id"],
-        "file_name": upload_names.display_name(r["orig_path"], filename=r["file_name"]),
+        "file_name": _display_name(r),
         "stored_path": r["stored_path"],
         "rel_path": r["rel_path"],
         "ext": r["ext"],
@@ -603,7 +608,7 @@ def ingest(paths, metas: MetaMap | None = None) -> dict:
                                 " meta_json)"
                                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                 (digest, len(data), os.path.abspath(src), copied,
-                                 _rel(copied), os.path.basename(copied),
+                                 _rel(copied), os.path.basename(src),
                                  _ext_of(copied), meta["kind"], meta["label"], meta["mid"],
                                  meta["invoice_no"], meta["invoice_date"], meta["seller"],
                                  meta["buyer"], meta["tax_id"], meta["amount"], _now_iso(),
@@ -734,7 +739,7 @@ def registered_copy_name(path: str, digest: str) -> str | None:
                            (os.path.abspath(path),)).fetchall()
     if len(rows) != 1 or rows[0]["md5"] != digest:
         return None
-    return upload_names.display_name(rows[0]["orig_path"], filename=rows[0]["file_name"])
+    return _display_name(rows[0])
 
 
 def registered_copy_matches(path: str, digest: str) -> bool:

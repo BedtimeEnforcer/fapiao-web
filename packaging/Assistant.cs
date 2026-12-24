@@ -1,4 +1,5 @@
-// Win11 轻量版。每个报告使用同一个运行环境中的独立窗口。
+// Win11 轻量版。工作台和各预览使用同一 WebView2 环境，保留页面与滚动状态。
+using System.Collections.Generic;
 using System;
 using System.IO;
 using System.Drawing;
@@ -14,7 +15,13 @@ internal sealed class Assistant : Form {
     static string origin;
     static CoreWebView2Environment environment;
     readonly WebView2 view = new WebView2();
-    readonly bool primary;
+    readonly Panel pages = new Panel { Dock = DockStyle.Fill };
+    readonly FlowLayoutPanel strip = new FlowLayoutPanel {
+        Dock = DockStyle.Top, AutoSize = true, WrapContents = true, Visible = false,
+        BackColor = Color.FromArgb(14, 23, 36), Padding = new Padding(6, 4, 6, 0)
+    };
+    readonly Dictionary<WebView2, Button> tabs = new Dictionary<WebView2, Button>();
+    WebView2 current;
     bool checking, approved;
 
     [STAThread]
@@ -26,7 +33,7 @@ internal sealed class Assistant : Form {
         catch (EntryPointNotFoundException) { }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using (var main = new Assistant(true)) {
+        using (var main = new Assistant()) {
             main.Shown += async delegate {
                 try {
                     var profile = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),
@@ -37,7 +44,7 @@ internal sealed class Assistant : Form {
                         flags += " --remote-debugging-port=" + debugPort;
                     var options = new CoreWebView2EnvironmentOptions(flags);
                     environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
-                    await main.Initialize();
+                    await main.Initialize(main.view);
                     main.view.CoreWebView2.Navigate(origin);
                 } catch (Exception error) {
                     if (main.IsDisposed) return;
@@ -55,27 +62,108 @@ internal sealed class Assistant : Form {
         return Environment.ExitCode;
     }
 
-    Assistant(bool isMain) {
-        primary = isMain;
-        Text = primary ? "报销助手" : "报销助手 · 预览";
+    Assistant() {
+        Text = "报销助手";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1240, 850);
         MinimumSize = new Size(720, 500);
-        if (primary) WindowState = FormWindowState.Maximized;
-        BackColor = view.DefaultBackgroundColor = Color.FromArgb(16, 24, 36);
-        view.Dock = DockStyle.Fill;
-        Controls.Add(view);
-        if (primary) FormClosing += CheckClose;
+        WindowState = FormWindowState.Maximized;
+        BackColor = Color.FromArgb(16, 24, 36);
+        Controls.Add(pages);
+        Controls.Add(strip);
+        AddView(view);
+        ShowPage(view);
+        FormClosing += CheckClose;
+    }
+
+    void AddView(WebView2 browser) {
+        browser.DefaultBackgroundColor = BackColor;
+        browser.Dock = DockStyle.Fill;
+        browser.Visible = false;
+        pages.Controls.Add(browser);
+        browser.KeyDown += (s, e) => {
+            if (!e.Control || current != browser) return;
+            if (e.KeyCode == Keys.W && browser != view) {
+                e.Handled = true;
+                BeginInvoke(new Action(() => ClosePage(browser)));
+            } else if (e.KeyCode == Keys.Tab && tabs.Count > 1) {
+                int index = strip.Controls.IndexOf(tabs[current].Parent);
+                var button = strip.Controls[(index + (e.Shift ? tabs.Count - 1 : 1)) % tabs.Count];
+                e.Handled = true;
+                ShowPage((WebView2)button.Tag);
+            }
+        };
+    }
+
+    Button TabButton(string caption, DockStyle dock) {
+        var button = new Button {
+            Text = caption, Dock = dock, FlatStyle = FlatStyle.Flat, UseMnemonic = false,
+            TextAlign = ContentAlignment.MiddleCenter, AutoEllipsis = true, Cursor = Cursors.Hand,
+            BackColor = Color.Transparent, ForeColor = Color.FromArgb(187, 206, 229)
+        };
+        button.FlatAppearance.BorderSize = 0;
+        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(48, 71, 100);
+        return button;
+    }
+
+    void ShowPage(WebView2 browser) {
+        if (browser.IsDisposed || IsDisposed) return;
+        if (!tabs.ContainsKey(browser)) {
+            var slot = new Panel { Tag = browser, Margin = new Padding(2, 0, 2, 0),
+                Width = (int)((browser == view ? 105 : 169) * dpi), Height = (int)(34 * dpi) };
+            var name = TabButton(browser == view ? "工作台" : "预览", DockStyle.Fill);
+            name.Click += (s, e) => ShowPage(browser);
+            slot.Controls.Add(name);
+            if (browser != view) {
+                var close = TabButton("×", DockStyle.Right);
+                close.AccessibleName = "关闭预览";
+                close.Width = (int)(30 * dpi);
+                close.Click += (s, e) => ClosePage(browser);
+                slot.Controls.Add(close);
+            }
+            strip.Controls.Add(slot);
+            tabs.Add(browser, name);
+            strip.Visible = tabs.Count > 1;
+        }
+        current = browser;
+        foreach (var item in tabs) {
+            bool selected = item.Key == browser;
+            item.Value.Parent.BackColor = selected ? Color.FromArgb(35, 60, 90) : strip.BackColor;
+            item.Value.ForeColor = selected ? Color.FromArgb(130, 215, 255) : Color.FromArgb(184, 202, 222);
+            item.Key.Visible = selected;
+        }
+        browser.BringToFront();
+        browser.Focus();
+    }
+
+    void ClosePage(WebView2 browser) {
+        if (browser.IsDisposed || IsDisposed || browser == view) return;
+        Button tab;
+        if (tabs.TryGetValue(browser, out tab)) {
+            var slot = tab.Parent;
+            int index = strip.Controls.IndexOf(slot);
+            tabs.Remove(browser);
+            strip.Controls.Remove(slot);
+            slot.Dispose();
+            strip.Visible = tabs.Count > 1;
+            if (current == browser) ShowPage((WebView2)strip.Controls[Math.Max(0, index - 1)].Tag);
+        }
+        pages.Controls.Remove(browser);
+        browser.Dispose();
+    }
+
+    float dpi {
+        get { using (var g = CreateGraphics()) return g.DpiX / 96f; }
     }
 
     static bool Local(string url) {
         return String.IsNullOrEmpty(url) || url == "about:blank" || url.StartsWith(origin, StringComparison.Ordinal);
     }
 
-    async Task Initialize() {
-        await view.EnsureCoreWebView2Async(environment);
-        var page = view.CoreWebView2;
+    async Task Initialize(WebView2 browser) {
+        await browser.EnsureCoreWebView2Async(environment);
+        var page = browser.CoreWebView2;
         page.Settings.IsStatusBarEnabled = false;
         page.Settings.AreHostObjectsAllowed = false;
         page.Settings.IsWebMessageEnabled = false;
@@ -88,10 +176,26 @@ internal sealed class Assistant : Form {
                 e.Response = environment.CreateWebResourceResponse(null, 403, "Blocked", "");
         };
         page.PermissionRequested += (s, e) => e.State = CoreWebView2PermissionState.Deny;
-        page.WindowCloseRequested += (s, e) => BeginInvoke(new Action(Close));
+        page.WindowCloseRequested += (s, e) => BeginInvoke(new Action(() => {
+            if (browser == view) Close();
+            else ClosePage(browser);
+        }));
         page.NewWindowRequested += OpenPreview;
-        if (!primary) page.DocumentTitleChanged += (s, e) => {
-            if (!String.IsNullOrEmpty(page.DocumentTitle)) Text = page.DocumentTitle + " · 报销助手";
+        if (browser == view) return;
+        // 先占位的空白页可能直接关闭（例如只合并文件），不应闪出空标签。
+        page.SourceChanged += (s, e) => {
+            if (!tabs.ContainsKey(browser) && page.Source.StartsWith(origin, StringComparison.Ordinal)) {
+                ShowPage(browser);
+                if (tabs.ContainsKey(browser)) tabs[browser].Text =
+                    page.Source.StartsWith(origin + "api/") ? "发票预览" : "报告预览";
+            }
+        };
+        page.DocumentTitleChanged += (s, e) => {
+            Button tab;
+            var title = page.DocumentTitle;
+            if (tabs.TryGetValue(browser, out tab) && !String.IsNullOrWhiteSpace(title)
+                && !title.StartsWith("http") && title != "about:blank")
+                tab.Text = title.Split('·')[0].Trim();
         };
     }
 
@@ -99,14 +203,14 @@ internal sealed class Assistant : Form {
         args.Handled = true;
         if (!Local(args.Uri)) return;
         using (var pending = args.GetDeferral()) {
-            var child = new Assistant(false);
+            var child = new WebView2();
             try {
-                child.Show(this);
-                await child.Initialize();
-                args.NewWindow = child.view.CoreWebView2;
+                AddView(child);
+                await Initialize(child);
+                args.NewWindow = child.CoreWebView2;
             } catch (Exception) {
                 if (child.IsDisposed) return;
-                child.Close();
+                ClosePage(child);
                 MessageBox.Show(this, "预览窗口打开失败，请重新生成或查看已保存的报告。", "报销助手");
             }
         }
@@ -125,9 +229,9 @@ internal sealed class Assistant : Form {
                 MessageBox.Show(this, "任务正在处理，请等待完成后再退出。", "报销助手");
                 return;
             }
-            if (state == "2" || OwnedForms.Length > 0) {
+            if (state == "2" || tabs.Count > 1) {
                 var message = (state == "2" ? "还有未保存的行程修改。" : "")
-                    + (OwnedForms.Length > 0 ? "退出后将关闭所有预览窗口。" : "") + "确认退出？";
+                    + (tabs.Count > 1 ? "退出后将关闭所有预览标签页。" : "") + "确认退出？";
                 if (MessageBox.Show(this, message, "报销助手", MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             }

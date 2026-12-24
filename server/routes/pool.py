@@ -538,14 +538,19 @@ def _scan_cache_put(scan_id: str, rows: list, paths_set: frozenset, inputs: froz
 def sync_renamed(scan: dict, renamed: list[dict]) -> None:
     """同步改名或已核验的原件新位置。原始清单仍保护隐藏副本和附件。"""
     with _SCAN_LOCK:
+        changed = False
         for row in renamed:
-            if row["path"] == row.get("original_path"):
-                continue
-            if row.get("run_status") != "renamed" and not row.get("_scan_path"):
+            # 从库导入的行仍从备份预览，只有显示名改变。
+            if row.get("run_status") not in ("renamed", "rename_same") and not row.get("_scan_path"):
                 continue
             current = scan["rows"][row["id"]]
+            if current["path"] == row["path"] and current["filename"] == row["filename"]:
+                continue
             current.update(path=row["path"], filename=row["filename"])
-        scan["paths_set"] = frozenset(row["path"] for row in scan["rows"])
+            changed = True
+        if changed:
+            scan["paths_set"] = frozenset(row["path"] for row in scan["rows"])
+            scan["name_revision"] = scan.get("name_revision", 0) + 1
 
 
 def changed_input(row: dict) -> str:

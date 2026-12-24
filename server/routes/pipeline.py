@@ -269,7 +269,8 @@ def check_originals(payload: dict):
         if row.get("discarded") or row.get("kind") in ("noninvoice", "unknown"):
             continue
         result = originals.check_row(row, _shared.UPLOAD_DIR)
-        rows.append(dict(result, row_id=row["id"], filename=row["filename"]))
+        name = _shared.display_name(result["path"]) if result.get("path") else row["filename"]
+        rows.append(dict(result, row_id=row["id"], filename=name))
     return {"ok": True, "rows": rows}
 
 
@@ -410,7 +411,7 @@ def _stage_rename(rows: list, out_dir: str, warnings: list, mode: str = "copy"):
     * `mode` 两种（用户 2026-10-11 第⑪条）：
         - `copy`    （默认）复制到 `out_dir`，**原件一动不动**；
         - `inplace` 「**修改原件**」—— 改的是原文件名，文件还在原目录、内容一字不动，
-          行上的 `path` / `filename` 同步更新（改完的文件就是原件本身）。
+          显示名跟随原件，预览与合并仍使用各自的来源路径。
       落盘动作统一走 `routes/rename.apply_rename`（inplace 实现只有那一处，不另写一套）。
     * 目标已存在 → `skipped`（`reason="目标已存在"`），**绝不**走 `_unique_path`
       加 `(1)(2)` 后缀，也绝不覆盖已有文件。
@@ -441,10 +442,19 @@ def _stage_rename(rows: list, out_dir: str, warnings: list, mode: str = "copy"):
         base_dir = os.path.dirname(path) if inplace else out_dir
         dst = os.path.join(base_dir, str(new_name or os.path.basename(path)))
         r["original_path"] = r.get("_scan_path", r["path"])
+        r["original_filename"] = _shared.display_name(path) if inplace else r["filename"]
         r["new_path"] = dst
 
         if _abspath_norm(dst) == _abspath_norm(path):
             # 本来就叫这个名字：不是失败，也不是重复劳动 —— 记「已是最新」
+            if inplace:
+                r["filename"] = r["original_filename"]
+                if r.get("_tracked"):
+                    # 用户确认过自动找回的原件，即便不必改名也要记住它的实际位置。
+                    try:
+                        originals.renamed(r["_tracked"], path, r["_digest"])
+                    except Exception as exc:
+                        warnings.append(f"原件路径未同步，请重新定位。{exc}")
             r["run_status"] = "rename_same"
             counter["skipped"] += 1
             skipped.append({"id": r.get("id"), "filename": path, "step": "rename",
@@ -492,7 +502,7 @@ def _stage_rename(rows: list, out_dir: str, warnings: list, mode: str = "copy"):
             # 对库内或上传来源保留独立的预览与合并路径，另用 new_path 表示原件。
             if r.get("source_kind") not in ("vault", "upload"):
                 r["path"] = final_path
-                r["filename"] = _shared.display_name(final_path)
+            r["filename"] = _shared.display_name(final_path)
             r["new_path"] = final_path
 
         r["run_status"] = "renamed"
@@ -932,6 +942,9 @@ def run(payload: dict):
     # 写文件按运行号幂等。新点击使用新运行号，进行中的任务仍互斥。
     if not dry_run and (actions.get("rename", True) or actions.get("merge", True)):
         key += ":" + requested_run_id
+    else:
+        # 改名后，查重、核对和预演不能再回写改名前的行和报告。
+        key += ":" + str(scan.get("name_revision", 0))
     state, hit = _runs_claim(key, requested_run_id, prog)
     if state != "claimed":
         if state == "done":

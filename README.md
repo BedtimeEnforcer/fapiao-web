@@ -6,21 +6,23 @@ Windows 上本地跑的发票整理工具，起因是自己报销时发票攒了
 
 更细的说明在 `docs/ARCHITECTURE.md`（结构和数据流）和 `docs/PRIVACY.md`（数据放哪）。
 
-## Windows 独立版 v0.5.0
+## Windows 独立版 v0.5.2
+
+新版已修复原地改名后工作台和发票库仍显示旧名的问题。Win11 使用标签页预览，Win10 使用独立预览窗口。
 
 两个版本均为 64 位单文件。下载一个 EXE，保存在本机后双击。无需安装 Python，也无需打开浏览器。
 
 | 下载 | 适用环境 |
 | --- | --- |
-| [Win11 轻量版](https://github.com/BedtimeEnforcer/fapiao-web/releases/download/v0.5.0/BaoXiaoAssistant-v0.5.0-Win11-x64.exe) | 使用系统已有的 WebView2。缺少运行时的精简系统请用下面的离线版。 |
-| [Win10 离线版](https://github.com/BedtimeEnforcer/fapiao-web/releases/download/v0.5.0/BaoXiaoAssistant-v0.5.0-Win10-x64.exe) | 面向 Windows 10 22H2 x64，也可在 Win11 使用。内置 Electron，无需下载 WebView2。 |
+| [Win11 轻量版](https://github.com/BedtimeEnforcer/fapiao-web/releases/download/v0.5.2/BaoXiaoAssistant-v0.5.2-Win11-x64.exe) | 使用系统已有的 WebView2。缺少运行时的精简系统请用下面的离线版。 |
+| [Win10 离线版](https://github.com/BedtimeEnforcer/fapiao-web/releases/download/v0.5.2/BaoXiaoAssistant-v0.5.2-Win10-x64.exe) | 面向 Windows 10 22H2 x64，也可在 Win11 使用。内置 Electron，无需下载 WebView2。 |
 
 程序在本机回环地址 `127.0.0.1:8766` 启动服务，关闭主窗口即退出。请先关闭旧版服务。单文件会解压到当前用户临时目录，启动时请留出约 1 GB 可用空间。程序未做代码签名，可用发布页的 SHA256SUMS.txt 核验下载文件。
 
 两个版本沿用同一 Windows 用户的发票库、上传原件与报告。窗口偏好保存在各自独立的本机配置目录，首次切换请重新填写抬头、税号和输出目录。复制 EXE 不会带走这些数据。
 
 - 先去「设置」填自己的公司抬头和税号。程序里不内置任何抬头，填错了核对结果就别信。
-- 导入的发票副本会存进本机发票库；重命名、合并这些生成结果都是先预览，确认了再保存或打印。
+- 导入的发票副本会存进本机发票库；原地重命名经确认后直接修改原件名称。复制后改名只在输出目录生成新文件。
 - 软件没签名，Windows 可能弹安全提示。从本仓库 Release 下的可以用附带的 SHA-256 文件对一下。
 - 便携版只在我的 Windows 环境里实际跑过启动、导入和 PDF 预览，其他机器没条件逐个验。出问题先看是不是票本身的问题。
 - 它不是验真工具，解析结果要人工复核一遍再交财务。

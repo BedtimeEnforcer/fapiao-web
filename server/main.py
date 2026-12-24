@@ -65,7 +65,7 @@ EDITION = "desktop" if getattr(sys, "frozen", False) else "source"
 PORT = int(os.environ.get("FAPIAO_PORT", "").strip() or (8766 if EDITION == "desktop" else 8765))
 WEB_DIR = os.path.join(_ROOT, "web")
 APP_TITLE = "报销助手"
-VERSION = "0.5.0"
+VERSION = "0.5.2"
 
 app = FastAPI(title=APP_TITLE, version=VERSION, docs_url=None, redoc_url=None)
 app.add_middleware(TrustedHostMiddleware,
@@ -152,9 +152,9 @@ def _browser_disabled() -> bool:
 def main() -> None:
     # 无控制台的 Windows 进程没有标准输出流，日志组件会检查 isatty()。
     if sys.stdout is None:
-        sys.stdout = open(os.devnull, "w")
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
     if sys.stderr is None:
-        sys.stderr = open(os.devnull, "w")
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     import uvicorn
 
     # 报告永久保留在当前用户的应用数据目录；首次启动复制旧临时目录中的报告。

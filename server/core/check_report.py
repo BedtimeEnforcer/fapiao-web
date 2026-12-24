@@ -216,10 +216,10 @@ def _detail_table(rows: list, total: float, skipped_rows: int, notes: dict) -> s
         cls, text, why = _verdict(r)
         note = _txt(notes.get(r.get("id"))).strip() or why
         new_path = _txt(r.get("new_path")).strip()
-        fn = _txt(r.get("filename")) or _txt(r.get("path"))
+        fn = _txt(r.get("original_filename") or r.get("filename")) or _txt(r.get("path"))
         fn_html = f'<span class="fn" title="{_e(_txt(r.get("path")))}">{_e(_short(fn, 52))}</span>'
         new_base = os.path.basename(new_path.replace("\\", "/"))
-        if new_path and new_base and new_base != fn:
+        if r.get("run_status") == "renamed" and new_base and new_base != fn:
             fn_html += f'<small class="fn-new">→ {_e(_short(new_base, 52))}</small>'
         trs.append(
             f'<tr class="{"row-dup" if cls == "dim" else ""}">'
@@ -339,7 +339,7 @@ def _rename_table(rows: list, notes: dict) -> str:
         status = _txt(row.get("run_status"))
         if status == "dup_skipped":
             continue
-        old = _txt(row.get("original_path") or row.get("filename") or row.get("path"))
+        old = _txt(row.get("original_filename") or row.get("original_path") or row.get("filename") or row.get("path"))
         new = _txt(row.get("new_path"))
         note = _txt(notes.get(row.get("id")))
         cells.append(
@@ -540,6 +540,18 @@ _MODULE_CSS = r"""
    所以固定布局下必须逐列给宽度（只给 max-width 是无效的）。 */
 .dt-wrap{overflow:auto;border-radius:12px;}
 table.dt{table-layout:fixed;width:100%;}
+/* 固定列共 900px，给文件名保留实际宽度，窄窗可横向滚动。 */
+@media screen {
+  #detailTable table.dt{min-width:1150px;}
+  #detailTable table.dt th.fn-cell{width:auto;}
+  #detailTable table.dt th{white-space:nowrap;}
+}
+@media print {
+  #detailTable table.dt :is(td,th){width:auto;white-space:normal;overflow-wrap:anywhere;padding:4px;}
+  #detailTable table.dt .seq{width:5%;}
+  #detailTable table.dt .fn-cell{width:22%;}
+  #detailTable table.dt .sel{width:16%;}
+}
 table.dt th.seq,table.dt td.seq{width:46px;text-align:right;}
 /* `发票类型` 的实际值是「电子发票（普通发票）」这种长标签，而共享 table.dt 是
    white-space:nowrap —— 只给窄宽度会让它**溢出压到「开票日期」上**（截图实测）。
