@@ -8,14 +8,16 @@ Windows 上本地跑的发票整理工具，起因是自己报销时发票攒了
 
 ## Windows 独立版 v0.5.2
 
-新版已修复原地改名后工作台和发票库仍显示旧名的问题。Win11 使用标签页预览，Win10 使用独立预览窗口。
+新版已修复原地改名后工作台和发票库仍显示旧名的问题。轻量版使用标签页预览，自带运行时的离线版使用独立预览窗口。
 
-两个版本均为 64 位单文件。下载一个 EXE，保存在本机后双击。无需安装 Python，也无需打开浏览器。
+两个版本均为 64 位单文件，下载一个 EXE 即可。文件名里的 Win11 和 Win10 表示推荐环境。已安装 WebView2 运行时的 Win10 电脑也可以先试轻量版。两个版本都无需安装 Python 或打开外部浏览器。
 
 | 下载 | 适用环境 |
 | --- | --- |
-| [Win11 轻量版](https://github.com/BedtimeEnforcer/fapiao-web/releases/download/v0.5.2/BaoXiaoAssistant-v0.5.2-Win11-x64.exe) | 使用系统已有的 WebView2。缺少运行时的精简系统请用下面的离线版。 |
-| [Win10 离线版](https://github.com/BedtimeEnforcer/fapiao-web/releases/download/v0.5.2/BaoXiaoAssistant-v0.5.2-Win10-x64.exe) | 面向 Windows 10 22H2 x64，也可在 Win11 使用。内置 Electron，无需下载 WebView2。 |
+| [轻量版（文件名含 Win11）](https://github.com/BedtimeEnforcer/fapiao-web/releases/download/v0.5.2/BaoXiaoAssistant-v0.5.2-Win11-x64.exe) | 使用系统已有的 WebView2，支持标签页预览。适合 Win11 和已有该运行时的 Win10。 |
+| [离线版（文件名含 Win10）](https://github.com/BedtimeEnforcer/fapiao-web/releases/download/v0.5.2/BaoXiaoAssistant-v0.5.2-Win10-x64.exe) | 内置 Electron，适合缺少 WebView2 或无法确认运行环境的电脑。面向 Win10 22H2 x64，也可在 Win11 使用。 |
+
+启动时需要解压，请等工作台出现，避免连续双击。如果提示缺少 WebView2，请改用离线版。
 
 程序在本机回环地址 `127.0.0.1:8766` 启动服务，关闭主窗口即退出。请先关闭旧版服务。单文件会解压到当前用户临时目录，启动时请留出约 1 GB 可用空间。程序未做代码签名，可用发布页的 SHA256SUMS.txt 核验下载文件。
 
