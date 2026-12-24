@@ -1,6 +1,8 @@
 """只验收显式给出的 Windows 成品，不接触默认实例、用户资料和实际票据。"""
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -38,6 +40,24 @@ def free_port() -> int:
     return port
 
 
+@contextmanager
+def release_workspace() -> Iterator[Path]:
+    temp = tempfile.TemporaryDirectory(prefix="baoxiao-test-")
+    try:
+        yield Path(temp.name)
+    finally:
+        # taskkill 返回时，Windows 仍可能短暂占用 PyInstaller 解压的扩展模块。
+        deadline = time.monotonic() + 8
+        while True:
+            try:
+                temp.cleanup()
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32, 145) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(.25)
+
+
 def verify(exe: Path) -> None:
     assert exe.is_file() and exe.name.startswith("BaoXiaoAssistant-v")
     version = exe.name.split("-")[1][1:]
@@ -55,8 +75,7 @@ def verify(exe: Path) -> None:
     for item in files:
         assert not item.endswith((".db", ".sqlite", ".log", ".pdf", ".ofd", ".xlsx", ".key", ".pem"))
         assert not set(item.split("/")) & {"data", "vault", "tests", "samples", "uploads", "reports", "user data", "dev_shots", ".git"}
-    with tempfile.TemporaryDirectory(prefix="baoxiao-test-") as td:
-        root = Path(td)
+    with release_workspace() as root:
         port = free_port()
         base = "http://127.0.0.1:" + str(port)
         env = sandbox(root, port)
